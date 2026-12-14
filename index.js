@@ -1,4 +1,4 @@
-import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan } from './model.js';
+import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan, swipeCount, savedSwipe } from './model.js';
 import { icon } from './icons.js';
 import { installQrSource } from './qr-source.js';
 import { readableText, fullDetailsText } from './reading-text.js';
@@ -47,7 +47,10 @@ let readerReturn = null;
 let readerRevision = null;
 let selectionUi = null;
 const versionChoice = new Map();
-const id = () => context().uuidv4?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+// Which kept swipe of an item is being read; the one archived as showing until another is turned to.
+const swipeChoice = new Map();
+const swipeOf = item => { const at = swipeChoice.get(item.key); return Number.isInteger(at) && at >= 0 && at < swipeCount(item) ? at : savedSwipe(item); };
+const id =() => context().uuidv4?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 
 const files = new ArchiveFiles({headers:()=>context().getRequestHeaders(), uuid:id});
 let loaded = null, loading = null, loadError = null, loadEpoch = 0;
@@ -225,10 +228,11 @@ function statusLine(text = '') {
 const versionCache = new WeakMap();
 function versionsOf(item) {
     const message = item.message;
-    const sources = [message?.mes, message?.extra?.display_text, item.screenText, item.screenTextComplete, item.editedText];
+    const swipe = swipeOf(item);
+    const sources = [message?.mes, message?.extra?.display_text, item.screenText, item.screenTextComplete, item.editedText, swipe];
     const cached = message && typeof message === 'object' ? versionCache.get(message) : null;
     if (cached && cached.sources.every((value, i) => value === sources[i])) return cached.versions;
-    const versions = readingVersions(item).map(version => ({...version, raw:version.text, text:fullDetailsText(version.text)}));
+    const versions = readingVersions(item, swipe).map(version => ({...version, raw:version.text, text:fullDetailsText(version.text)}));
     if (message && typeof message === 'object') versionCache.set(message, {sources, versions});
     return versions;
 }
@@ -289,7 +293,7 @@ function makePlan(kind, chat, drawer, edit) {
         case 'import': return importPlan(chat, drawer, edit.data, id);
         case 'edit': return editPlan(chat, drawer, edit.id, edit.title, edit.change, id);
         case 'delete': return deletePlan(chat, drawer, edit?.ids ?? [...selected], id);
-        case 'archive': return archivePlan(chat, drawer, [...selected], id);
+        case 'archive': return archivePlan(chat, drawer, [...selected], id, undefined, edit?.swipes !== false);
         default: return restorePlan(chat, drawer, [...selected], id, edit?.place === 'original' ? 'original' : 'end');
     }
 }
@@ -412,7 +416,7 @@ function close(discardEdit = false) {
     if (mirror) mirror.style.disabled = true;
     clearArchiveCache();
     snapshot = []; selected.clear(); search = ''; editing = null; selectionUi = null;
-    reader = false; expanded.clear(); composing = false; versionChoice.clear();
+    reader = false; expanded.clear(); composing = false; versionChoice.clear(); swipeChoice.clear();
     editMode = false; readerKey = null; readerItems = []; readerReturn = null; readerRevision = null; folderView = 'all'; chatView = 'all'; others = null;
 }
 
@@ -645,7 +649,7 @@ function render() {
         const count = el('span', 'cd-selected');
         const action = view === 'archive'
             ? iconButton('restore', '보관하기 전 자리에 다시 넣기 (그 사이 대화가 줄었으면 끝에)', () => commit('restore', {place:'original'}), '원래 자리로')
-            : iconButton('star', '선택한 메시지를 대화에서 빼서 별지에 보관', () => commit('archive'), '별지에 보관');
+            : iconButton('star', '선택한 메시지를 대화에서 빼서 별지에 보관', archiveSelected, '별지에 보관');
         action.classList.add('cd-primary');
         const side = el('div', 'cd-footer-side'), main = el('div', 'cd-footer-main');
         side.append(count);
@@ -1002,6 +1006,18 @@ function textBlock(text, message) {
     return box;
 }
 
+// ‹ 2/5 › over the body of an item archived with its swipes; nothing for an item without.
+function swipePager(item, refresh) {
+    const count = swipeCount(item);
+    if (count < 2) return null;
+    const at = swipeOf(item), pager = el('div', 'cd-swipes');
+    const turn = step => { swipeChoice.set(item.key, at + step); refresh(); };
+    const previous = iconButton('left', '이전 스와이프', () => turn(-1)); previous.disabled = at <= 0;
+    const next = iconButton('right', '다음 스와이프', () => turn(1)); next.disabled = at >= count - 1;
+    const label = el('span', 'cd-swipe-count', `${at + 1}/${count}`); label.title = '스와이프';
+    pager.append(previous, label, next);
+    return pager;
+}
 function itemTools(item, versions, current, refresh, reading = false) {
     const tools = el('div', 'cd-tools');
     const locked = isLocked();
@@ -1209,7 +1225,8 @@ function row(item) {
     }
     if (open) {
         const body = el('div', 'cd-card-body');
-        if (archive) body.append(itemTools(item, versions, current, () => { const next = row(item); card.replaceWith(next); }));
+        const redraw = () => { const next = row(item); card.replaceWith(next); };
+        if (archive) body.append(itemTools(item, versions, current, redraw), swipePager(item, redraw) ?? '');
         body.append(contentBlock(item, current));
         card.append(body);
     }
@@ -1308,7 +1325,7 @@ function editItem(item, version) {
         : '지금 보고 있는 본문을 바로 고칩니다.';
     const cancel = () => { editing = null; readerReturn = null; if (wasReader) showReader(item); else render(); };
     const save = () => {
-        const change = body.value === version.raw ? undefined : {key:version.key, text:body.value};
+        const change = body.value === version.raw ? undefined : {key:version.key, text:body.value, swipe:swipeOf(item)};
         if (title.value.trim() === (item.title || '') && !change) { cancel(); return; }
         commit('edit', {id:item.key, title:title.value, change});
     };
@@ -1374,7 +1391,7 @@ function showReader(item) {
     bar.append(back, makeNav(), withReadMode(itemTools(item, versions, current, () => showReader(item), true), item));
     const content = el('div', 'cd-reading-content');
     const sheet = el('article', 'cd-page');
-    sheet.append(el('h1', 'cd-page-title', itemTitle(item, current.text)), el('p', 'cd-page-meta', pageMeta(item, current)), contentBlock(item, current));
+    sheet.append(el('h1', 'cd-page-title', itemTitle(item, current.text)), el('p', 'cd-page-meta', pageMeta(item, current)), swipePager(item, () => showReader(item)) ?? '', contentBlock(item, current));
     content.append(sheet);
     const controls = 'button,select,input,textarea';
     // Horizontal touch swipes page through items; vertical scrolling stays native.
@@ -1422,7 +1439,7 @@ function showScrollReader(item) {
         const current = chosenVersion(it, versionsOf(it));
         const sheet = el('article', 'cd-page'); sheet.dataset.key = it.key;
         const body = el('div', 'cd-page-pending');
-        sheet.append(el('h1', 'cd-page-title', itemTitle(it, current.text)), el('p', 'cd-page-meta', pageMeta(it, current)), body);
+        sheet.append(el('h1', 'cd-page-title', itemTitle(it, current.text)), el('p', 'cd-page-meta', pageMeta(it, current)), swipePager(it, () => redraw(it)) ?? '', body);
         content.append(sheet); sheets.set(it.key, { item: it, sheet, body, filled: false });
     }
     // Bodies are drawn as they come near the screen, so a long archive opens at once.
@@ -1449,13 +1466,16 @@ function showScrollReader(item) {
             nav.previous.disabled = index <= 0; nav.next.disabled = index >= readerItems.length - 1;
         }
         const versions = versionsOf(it), current = chosenVersion(it, versions);
-        tools.replaceChildren(withReadMode(itemTools(it, versions, current, () => {
-            // Another version of this item: redraw just its sheet.
-            const entry = sheets.get(it.key); const now = chosenVersion(it, versionsOf(it));
-            entry.filled = true; entry.body.replaceWith(entry.body = contentBlock(it, now));
-            entry.sheet.querySelector('.cd-page-meta').textContent = pageMeta(it, now);
-            setCurrent(it.key);
-        }, true), it));
+        tools.replaceChildren(withReadMode(itemTools(it, versions, current, () => redraw(it), true), it));
+    };
+    // Another version or swipe of an item: redraw just its sheet.
+    const redraw = it => {
+        const entry = sheets.get(it.key), now = chosenVersion(it, versionsOf(it));
+        entry.filled = true; entry.body.replaceWith(entry.body = contentBlock(it, now));
+        entry.sheet.querySelector('.cd-page-title').textContent = itemTitle(it, now.text);
+        entry.sheet.querySelector('.cd-page-meta').textContent = pageMeta(it, now);
+        entry.sheet.querySelector('.cd-swipes')?.replaceWith(swipePager(it, () => redraw(it)));
+        setCurrent(it.key);
     };
     // A chosen item stays current until the reader scrolls by hand: images and screens still loading above it
     // shift the page, and the last items are too short to reach the top.
@@ -1642,9 +1662,33 @@ function chatAppearance(settle = false) {
 async function archiveFromMessage(button) {
     if (busy || pending || dialog?.open) return;
     const index = Number(button.closest('.mes')?.getAttribute('mesid'));
-    if (!Number.isInteger(index)) return;
+    const message = context().chat[index];
+    if (!Number.isInteger(index) || !message) return;
+    const swipes = await askSwipes([index]);
+    if (swipes === null || busy || pending || dialog?.open) return;
+    // The chat may have moved on while the question was up.
+    if (context().chat[index] !== message) { globalThis.toastr?.warning('대화가 바뀌었습니다. 다시 눌러주세요.', '별지'); return; }
     openedChat = chatIdentity(context()); view = 'select'; snapshot = context().chat.slice(); selected = new Set([index]);
-    await commit('archive');
+    await commit('archive', { swipes });
+}
+// Messages with other swipes: keep them all (true) or only the one showing (false)? null when called off.
+async function askSwipes(indices) {
+    const chat = context().chat, most = Math.max(0, ...indices.map(i => Array.isArray(chat[i]?.swipes) ? chat[i].swipes.length : 0));
+    if (most < 2) return true;
+    const ctx = context();
+    if (typeof ctx.callGenericPopup !== 'function' || ctx.POPUP_TYPE?.CONFIRM === undefined) return true;
+    const text = `${indices.length > 1 ? '스와이프' : `스와이프 ${most}개`}도 함께 보관할까요?<br>「${ONLY_SHOWN}」을 고르면 다른 스와이프는 사라집니다.`;
+    const answer = await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM, '', { okButton: '함께 보관', cancelButton: '취소', customButtons: [{ text: ONLY_SHOWN, result: 2 }] });
+    return answer === 2 ? false : answer === 1 || answer === true ? true : null;
+}
+const ONLY_SHOWN = '이 메시지만';
+async function archiveSelected() {
+    if (busy || pending) return;
+    const picked = [...selected], before = context().chat;
+    if (!picked.length) return;
+    const swipes = await askSwipes(picked);
+    if (swipes === null || busy || pending || context().chat !== before || picked.length !== selected.size || picked.some(i => !selected.has(i))) return;
+    await commit('archive', { swipes });
 }
 
 // Same shape as SillyTavern's own message buttons (a Font Awesome glyph), so themes restyle it alike.

@@ -75,7 +75,18 @@ export function itemTitle(item, text, limit = 80) {
     return item.title || preview({ mes: text }, limit);
 }
 
-export function archivePlan(chat, drawer, indices, idFactory, now = Date.now()) {
+// Swipes kept with an archived message: how many there are to turn through (1 when none), and the one
+// that was showing when it was archived.
+export const swipeCount = item => Array.isArray(item?.message?.swipes) && item.message.swipes.length > 1 ? item.message.swipes.length : 1;
+export const savedSwipe = item => { const at = item?.message?.swipe_id; return Number.isInteger(at) && at >= 0 && at < swipeCount(item) ? at : 0; };
+// The message as it shows, without its other swipes.
+function withoutSwipes(message) {
+    const { swipes: _, swipe_info: __, swipe_id: ___, ...rest } = message;
+    return rest;
+}
+
+// `keepSwipes` false archives only the swipe that is showing; the others are dropped with the message.
+export function archivePlan(chat, drawer, indices, idFactory, now = Date.now(), keepSwipes = true) {
     const ids = [...new Set(indices)].sort((a, b) => a - b);
     if (!ids.length || ids.some(i => !Number.isInteger(i) || i < 0 || i >= chat.length)) throw new Error('메시지 선택을 다시 확인해주세요.');
     // Keep at least one message: ST regenerates the greeting when an empty chat loads.
@@ -83,7 +94,7 @@ export function archivePlan(chat, drawer, indices, idFactory, now = Date.now()) 
     const picked = new Set(ids);
     const added = ids.map(index => ({
         id: idFactory(), archivedAt: now, originalIndex: index,
-        message: structuredClone(chat[index]),
+        message: keepSwipes ? structuredClone(chat[index]) : withoutSwipes(structuredClone(chat[index])),
         ...(chat[index]?.extra?.sideleafSource ? { title: sourceTitle(chat[index].extra.sideleafSource) } : {}),
     }));
     return {
@@ -177,8 +188,16 @@ function mainScript(text) {
     return most >= 20 ? counts.indexOf(most) : -1;
 }
 
-export function readingVersions(item) {
+// `swipe` picks which kept swipe to read; the one archived as showing has every version, another has
+// its own text and, when it was translated, its translation.
+export function readingVersions(item, swipe = savedSwipe(item)) {
     const versions = [];
+    if (swipe !== savedSwipe(item) && typeof item.message?.swipes?.[swipe] === 'string') {
+        const text = item.message.swipes[swipe], shown = item.message.swipe_info?.[swipe]?.extra?.display_text;
+        if (typeof shown === 'string' && shown.trim() && shown !== text) versions.push({ key: 'translation', label: '번역·표시문', text: shown });
+        versions.push({ key: 'original', label: '원문', text });
+        return versions;
+    }
     // Versions changed in 별지 carry a "(수정)" mark so the edit stays visible.
     const label = (key, text) => item.editedKeys?.includes(key) ? `${text}(수정)` : text;
     const originals = [item.message?.mes, item.message?.extra?.display_text, item.screenText];
@@ -206,6 +225,17 @@ export function editPlan(chat, drawer, itemId, title, change, idFactory, now = D
         const next = { ...item, title: String(title).trim().slice(0, 160) };
         if (!change) return next;
         const text = String(change.text);
+        if (Number.isInteger(change.swipe) && change.swipe !== savedSwipe(item)) {
+            // Another kept swipe: its own text or translation changes, the showing message stays as it is.
+            const message = structuredClone(item.message), at = change.swipe;
+            if (typeof message.swipes?.[at] !== 'string') throw new Error('수정할 본문을 다시 골라주세요.');
+            if (change.key === 'original') message.swipes[at] = text;
+            else if (change.key === 'translation') {
+                message.swipe_info = Array.isArray(message.swipe_info) ? message.swipe_info : [];
+                message.swipe_info[at] = { ...message.swipe_info[at], extra: { ...message.swipe_info[at]?.extra, display_text: text } };
+            } else throw new Error('수정할 본문을 다시 골라주세요.');
+            return { ...next, message, editedAt: now };
+        }
         if (change.key === 'original' || change.key === 'translation') {
             // A new message object, so the archive stores a new payload and earlier saves stay intact.
             const message = structuredClone(item.message);

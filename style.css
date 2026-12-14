@@ -231,6 +231,10 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-page { max-width: 920px; margin: 0 auto; padding: 28px 36px 36px; border-radius: 16px; background: var(--sl-message-bg, transparent); }
 #sideleaf-dialog .cd-page-title { margin: 0 0 6px; font-size: 1.45em; line-height: 1.35; font-weight: 700; color: inherit; overflow-wrap: anywhere; }
 #sideleaf-dialog .cd-page-meta { margin: 0 0 22px; padding-bottom: 16px; font-size: .8em; color: var(--sl-muted); border-bottom: 1px solid var(--sl-line); }
+#sideleaf-dialog .cd-swipes { display: flex; align-items: center; justify-content: center; gap: 4px; margin: -12px 0 10px; color: var(--sl-muted); }
+#sideleaf-dialog .cd-card-body .cd-swipes { margin: 0 0 8px; }
+#sideleaf-dialog .cd-swipe-count { min-width: 3.2em; text-align: center; font-size: .85em; font-variant-numeric: tabular-nums; }
+#sideleaf-dialog .cd-swipes .cd-icon-button { width: 32px; height: 32px; min-height: 32px; flex-basis: 32px; }
 #sideleaf-dialog .cd-reading .cd-status { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 8px 16px; border-radius: 999px; background: color-mix(in srgb, var(--sl-base, #1f2027) 92%, var(--sl-fg)); box-shadow: 0 6px 24px #0006; }
 
 /* Jump list over the reader */
