@@ -1,4 +1,4 @@
-import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan, swipeCount, savedSwipe } from './model.js';
+import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, deleteSwipePlan,orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan, swipeCount, savedSwipe } from './model.js';
 import { icon } from './icons.js';
 import { installQrSource } from './qr-source.js';
 import { readableText, fullDetailsText } from './reading-text.js';
@@ -292,6 +292,7 @@ function makePlan(kind, chat, drawer, edit) {
         case 'folder': return folderPlan(chat, drawer, edit, id);
         case 'import': return importPlan(chat, drawer, edit.data, id);
         case 'edit': return editPlan(chat, drawer, edit.id, edit.title, edit.change, id);
+        case 'swipe': return deleteSwipePlan(chat, drawer, edit.id, edit.swipe, id);
         case 'delete': return deletePlan(chat, drawer, edit?.ids ?? [...selected], id);
         case 'archive': return archivePlan(chat, drawer, [...selected], id, undefined, edit?.swipes !== false);
         default: return restorePlan(chat, drawer, [...selected], id, edit?.place === 'original' ? 'original' : 'end');
@@ -370,6 +371,7 @@ const SAVED_NOTES = {
     order: '변경 사항을 저장했습니다.',
     folder: '폴더를 정리했습니다.',
     delete: '별지에서 삭제했습니다.',
+    swipe: '스와이프를 삭제했습니다.',
     import: '백업을 불러왔습니다.',
 };
 
@@ -395,7 +397,7 @@ async function finishSave() {
         console.warn('[Sideleaf] Saved, but refreshing the chat view failed', error);
     } finally {
         busy = false;
-        if (!['edit', 'order', 'folder'].includes(operation.kind)) page = 0;
+        if (!['edit', 'order', 'folder', 'swipe'].includes(operation.kind)) page = 0;
         view = 'archive';
         if (operation.kind === 'order') { sortMode = 'manual'; context().accountStorage?.setItem('sideleaf.sort', sortMode); }
         const target = readerReturn && archiveItems().find(x => x.key === readerReturn);
@@ -1033,7 +1035,7 @@ function itemTools(item, versions, current, refresh, reading = false) {
     }
     // One editor for title and body (the title field sits above the body).
     const body = iconButton('pencil', `제목·${current.label} 고치기`, () => editItem(item, current));
-    const remove = iconButton('trash', '별지에서 삭제', () => removeItems([item.key]));
+    const remove = iconButton('trash', '별지에서 삭제', () => removeItem(item));
     remove.classList.add('cd-danger');
     body.disabled = remove.disabled = locked;
     tools.append(copy, body);
@@ -1144,6 +1146,24 @@ async function confirmDelete(count) {
     const ctx = context();
     if (typeof ctx.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined) return Boolean(await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM));
     return globalThis.confirm(text);
+}
+// One item with swipes: the swipe being read, or the whole item, as SillyTavern asks for a message.
+async function removeItem(item) {
+    const count = swipeCount(item), ctx = context();
+    if (count < 2 || typeof ctx.callGenericPopup !== 'function' || ctx.POPUP_TYPE?.CONFIRM === undefined) return removeItems([item.key]);
+    if (isLocked()) return;
+    const at = swipeOf(item);
+    const answer = await ctx.callGenericPopup(`삭제할까요? (스와이프 ${at + 1}/${count})`, ctx.POPUP_TYPE.CONFIRM, '', { okButton: '전체 삭제', cancelButton: '취소', customButtons: [{ text: '이 스와이프만', result: 2 }] });
+    if (isLocked() || swipeOf(item) !== at) return;
+    if (answer === 2) {
+        if (reader) readerReturn = item.key;
+        // Stay where the removed one was: its neighbour moves into that place.
+        swipeChoice.set(item.key, Math.min(at, count - 2));
+        commit('swipe', { id: item.key, swipe: at });
+    } else if (answer === 1 || answer === true) {
+        if (reader) { reader = false; readerKey = null; }
+        commit('delete', { ids: [item.key] });
+    }
 }
 async function removeItems(ids) {
     if (isLocked() || !ids.length || !(await confirmDelete(ids.length))) return;

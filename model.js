@@ -292,6 +292,27 @@ export function importPlan(chat, drawer, data, idFactory) {
     return { chat: chat.slice(), drawer: next, affected: added };
 }
 
+// Removes one kept swipe. When it was the one showing, the next one (or the last) takes its place, as in SillyTavern.
+export function deleteSwipePlan(chat, drawer, itemId, at, idFactory, now = Date.now()) {
+    const item = drawer.items.find(entry => entry.id === itemId);
+    if (!item || swipeCount(item) < 2 || !Number.isInteger(at) || typeof item.message.swipes[at] !== 'string') throw new Error('보관 항목이 바뀌었습니다. 다시 선택해주세요.');
+    const message = structuredClone(item.message), shown = savedSwipe(item);
+    message.swipes.splice(at, 1);
+    if (Array.isArray(message.swipe_info)) message.swipe_info.splice(at, 1);
+    let next = { ...item, message, editedAt: now };
+    if (at === shown) {
+        const to = Math.min(at, message.swipes.length - 1), { display_text: _, ...extra } = message.extra ?? {};
+        message.swipe_id = to;
+        message.mes = message.swipes[to];
+        message.extra = message.swipe_info?.[to]?.extra ? structuredClone(message.swipe_info[to].extra) : extra;
+        // What was captured or rewritten for the removed text goes with it.
+        const { screenText: __, screenTextComplete: ___, editedText: ____, editedKeys: _____, ...rest } = next;
+        next = rest;
+    } else message.swipe_id = at < shown ? shown - 1 : shown;
+    const items = drawer.items.map(entry => entry.id === itemId ? next : entry);
+    return { chat: chat.slice(), drawer: { ...drawer, revision: idFactory(), items }, affected: [item] };
+}
+
 export function deletePlan(chat, drawer, ids, idFactory) {
     const picked = new Set(ids);
     const items = drawer.items.filter(item => !picked.has(item.id));
