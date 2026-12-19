@@ -294,7 +294,7 @@ function makePlan(kind, chat, drawer, edit) {
         case 'edit': return editPlan(chat, drawer, edit.id, edit.title, edit.change, id);
         case 'swipe': return deleteSwipePlan(chat, drawer, edit.id, edit.swipe, id);
         case 'delete': return deletePlan(chat, drawer, edit?.ids ?? [...selected], id);
-        case 'archive': return archivePlan(chat, drawer, [...selected], id, undefined, edit?.swipes !== false);
+        case 'archive': return archivePlan(chat, drawer, [...selected], id, undefined, edit?.swipes ?? true);
         default: return restorePlan(chat, drawer, [...selected], id, edit?.place === 'original' ? 'original' : 'end');
     }
 }
@@ -319,7 +319,8 @@ async function commit(kind, edit = null) {
             const body = document.querySelector(`#chat .mes[mesid="${item.originalIndex}"] .mes_text`);
             const text = body ? readableText(body) : '';
             // Capture only the selected message body, never the surrounding chat/UI.
-            if (text && !item.message.extra?.display_text && text !== String(item.message.mes).trim()) {
+            // (When another swipe was chosen to show, the screen still shows the one left behind.)
+            if (text && item.message.mes === ctx.chat[item.originalIndex]?.mes && !item.message.extra?.display_text && text !== String(item.message.mes).trim()) {
                 item.screenText = text;
                 item.screenTextComplete = true;
             }
@@ -1691,17 +1692,59 @@ async function archiveFromMessage(button) {
     openedChat = chatIdentity(context()); view = 'select'; snapshot = context().chat.slice(); selected = new Set([index]);
     await commit('archive', { swipes });
 }
-// Messages with other swipes: keep them all (true) or only the one showing (false)? null when called off.
+// Messages with other swipes: which of them to keep, as chat index → swipe numbers (true when there is
+// nothing to choose). null when called off. Every swipe is listed with its text; unticked ones are dropped.
 async function askSwipes(indices) {
-    const chat = context().chat, most = Math.max(0, ...indices.map(i => Array.isArray(chat[i]?.swipes) ? chat[i].swipes.length : 0));
-    if (most < 2) return true;
-    const ctx = context();
-    if (typeof ctx.callGenericPopup !== 'function' || ctx.POPUP_TYPE?.CONFIRM === undefined) return true;
-    const text = `${indices.length > 1 ? '스와이프' : `스와이프 ${most}개`}도 함께 보관할까요?<br>「${ONLY_SHOWN}」을 고르면 다른 스와이프는 사라집니다.`;
-    const answer = await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM, '', { okButton: '함께 보관', cancelButton: '취소', customButtons: [{ text: ONLY_SHOWN, result: 2 }] });
-    return answer === 2 ? false : answer === 1 || answer === true ? true : null;
+    const ctx = context(), chat = ctx.chat;
+    const swiped = [...indices].sort((a, b) => a - b).filter(i => Array.isArray(chat[i]?.swipes) && chat[i].swipes.length > 1);
+    if (!swiped.length || typeof ctx.callGenericPopup !== 'function' || ctx.POPUP_TYPE?.CONFIRM === undefined) return true;
+    const box = el('div', 'sideleaf-pick'), lists = new Map();
+    box.append(el('h3', 'sideleaf-pick-title', '보관할 스와이프'));
+    for (const index of swiped) {
+        const message = chat[index], count = message.swipes.length;
+        const shown = Number.isInteger(message.swipe_id) && message.swipe_id >= 0 && message.swipe_id < count ? message.swipe_id : 0;
+        const section = el('section', 'sideleaf-pick-message'), head = el('label', 'sideleaf-pick-head');
+        const all = el('input'); all.type = 'checkbox'; all.checked = true; all.setAttribute('aria-label', '스와이프 모두 보관');
+        const tally = el('span', 'sideleaf-pick-count');
+        head.append(all, el('span', 'sideleaf-pick-name', `#${index} ${message.name ?? ''}`.trim()), tally);
+        section.append(head);
+        const checks = message.swipes.map((text, at) => {
+            const row = el('div', 'sideleaf-pick-row'), pick = el('label', 'sideleaf-pick-check');
+            const check = el('input'); check.type = 'checkbox'; check.checked = true; check.setAttribute('aria-label', `스와이프 ${at + 1} 보관`);
+            pick.append(check, el('span', 'sideleaf-pick-number', String(at + 1)));
+            const seen = at === shown ? message.extra?.display_text : message.swipe_info?.[at]?.extra?.display_text;
+            const body = el('div', 'sideleaf-pick-text', plainText(typeof seen === 'string' && seen.trim() ? seen : text));
+            body.tabIndex = 0; body.setAttribute('role', 'button'); body.title = '펼치기·접기';
+            const unfold = () => body.classList.toggle('sideleaf-open');
+            body.addEventListener('click', unfold);
+            body.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); unfold(); } });
+            row.append(pick, body);
+            if (at === shown) { row.classList.add('sideleaf-pick-shown'); const eye = el('i', 'fa-solid fa-eye sideleaf-pick-eye'); eye.title = '지금 보이는 스와이프'; row.append(eye); }
+            section.append(row);
+            return check;
+        });
+        const update = () => {
+            const kept = checks.filter(check => check.checked).length;
+            tally.textContent = `${kept}/${count}`;
+            all.checked = kept === count; all.indeterminate = kept > 0 && kept < count;
+        };
+        // At least one stays: the message itself is what gets archived.
+        for (const check of checks) check.addEventListener('change', () => { if (!checks.some(other => other.checked)) check.checked = true; update(); });
+        all.addEventListener('change', () => { checks.forEach((check, at) => { check.checked = all.checked || at === shown; }); update(); });
+        update();
+        lists.set(index, checks);
+        box.append(section);
+    }
+    const answer = await ctx.callGenericPopup(box, ctx.POPUP_TYPE.CONFIRM, '', { okButton: '보관', cancelButton: '취소', allowVerticalScrolling: true });
+    if (answer !== 1 && answer !== true) return null;
+    const keep = {};
+    for (const [index, checks] of lists) keep[index] = checks.flatMap((check, at) => check.checked ? [at] : []);
+    return keep;
 }
-const ONLY_SHOWN = '이 메시지만';
+// Message text for a quick look: markup and code fences out, line breaks kept.
+function plainText(text) {
+    return String(text ?? '').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim() || '(본문 없음)';
+}
 async function archiveSelected() {
     if (busy || pending) return;
     const picked = [...selected], before = context().chat;

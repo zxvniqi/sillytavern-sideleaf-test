@@ -85,7 +85,29 @@ function withoutSwipes(message) {
     return rest;
 }
 
+// Only the chosen swipes of a message. When the one showing is not among them, the next kept one (or the
+// last) shows instead; a single kept swipe leaves a plain message.
+export function pickSwipes(message, keep) {
+    const all = Array.isArray(message.swipes) ? message.swipes : [];
+    const kept = [...new Set(keep)].filter(i => Number.isInteger(i) && i >= 0 && i < all.length).sort((a, b) => a - b);
+    if (all.length < 2 || kept.length === all.length) return message;
+    const shown = Number.isInteger(message.swipe_id) && message.swipe_id >= 0 && message.swipe_id < all.length ? message.swipe_id : 0;
+    if (!kept.length) kept.push(shown);
+    const next = { ...message };
+    if (!kept.includes(shown)) {
+        const to = kept.find(i => i > shown) ?? kept.at(-1), { display_text: _, ...extra } = message.extra ?? {};
+        next.mes = all[to];
+        next.extra = message.swipe_info?.[to]?.extra ? structuredClone(message.swipe_info[to].extra) : extra;
+        next.swipe_id = kept.indexOf(to);
+    } else next.swipe_id = kept.indexOf(shown);
+    if (kept.length === 1) return withoutSwipes(next);
+    next.swipes = kept.map(i => all[i]);
+    if (Array.isArray(message.swipe_info)) next.swipe_info = kept.map(i => message.swipe_info[i]);
+    return next;
+}
+
 // `keepSwipes` false archives only the swipe that is showing; the others are dropped with the message.
+// An object of chat index → swipe numbers keeps just those of that message (all of the others').
 export function archivePlan(chat, drawer, indices, idFactory, now = Date.now(), keepSwipes = true) {
     const ids = [...new Set(indices)].sort((a, b) => a - b);
     if (!ids.length || ids.some(i => !Number.isInteger(i) || i < 0 || i >= chat.length)) throw new Error('메시지 선택을 다시 확인해주세요.');
@@ -94,7 +116,9 @@ export function archivePlan(chat, drawer, indices, idFactory, now = Date.now(), 
     const picked = new Set(ids);
     const added = ids.map(index => ({
         id: idFactory(), archivedAt: now, originalIndex: index,
-        message: keepSwipes ? structuredClone(chat[index]) : withoutSwipes(structuredClone(chat[index])),
+        message: keepSwipes === true ? structuredClone(chat[index])
+            : !keepSwipes ? withoutSwipes(structuredClone(chat[index]))
+            : Array.isArray(keepSwipes[index]) ? pickSwipes(structuredClone(chat[index]), keepSwipes[index]) : structuredClone(chat[index]),
         ...(chat[index]?.extra?.sideleafSource ? { title: sourceTitle(chat[index].extra.sideleafSource) } : {}),
     }));
     return {
