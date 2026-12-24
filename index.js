@@ -210,11 +210,35 @@ let searchScope = 'all';
 function matchesQuery(item, raw, scope = 'all') {
     const query = raw.trim().toLocaleLowerCase();
     if (!query) return true;
+    // Archived items are searched in every swipe kept with them; chat messages only as they show.
     const bodies = readingVersions(item).map(v => v.text);
+    if (view === 'archive') for (let at = 0; at < swipeCount(item); at++) if (at !== savedSwipe(item)) bodies.push(...readingVersions(item, at).map(v => v.text));
     const fields = scope === 'title' ? [itemTitle(item, titleText(item, versionsOf(item)[0]))]
         : scope === 'body' ? bodies
         : [item.title, item.message.name, ...bodies];
     return fields.some(text => typeof text === 'string' && text.toLocaleLowerCase().includes(query));
+}
+// The swipe to show for a search: the first one with the words, when neither the item's name nor the swipe
+// being read has them. null leaves it as it is.
+function matchingSwipe(item, raw, scope) {
+    const query = raw.trim().toLocaleLowerCase(), count = swipeCount(item);
+    if (!query || count < 2 || scope === 'title') return null;
+    const has = text => typeof text === 'string' && text.toLocaleLowerCase().includes(query);
+    const found = at => readingVersions(item, at).some(v => has(v.text));
+    if (scope === 'all' && (has(item.title) || has(item.message.name)) || found(swipeOf(item))) return null;
+    for (let at = 0; at < count; at++) if (found(at)) return at;
+    return null;
+}
+// Items turned to another swipe by the search; they turn back when the search changes.
+const searchTurned = new Set();
+function turnToMatches() {
+    for (const key of searchTurned) swipeChoice.delete(key);
+    searchTurned.clear();
+    if (view !== 'archive' || !search.trim()) return;
+    for (const item of scopedItems()) {
+        const at = matchingSwipe(item, search, searchScope);
+        if (at !== null) { swipeChoice.set(item.key, at); searchTurned.add(item.key); }
+    }
 }
 const matchesSearch = item => matchesQuery(item, search, view === 'archive' ? searchScope : 'all');
 const isLocked = () => busy || Boolean(pending);
@@ -341,7 +365,7 @@ async function commit(kind, edit = null) {
         ctx.chatMetadata[KEY] = pointer;
         loaded = {key:storageKey(ctx),drawer:plan.drawer};
         // Stay where the removed swipe was: its neighbour moves into that place.
-        if (kind === 'swipe') swipeChoice.set(edit.id, Math.min(edit.swipe, swipeCount(plan.drawer.items.find(item => item.id === edit.id)) - 1));
+        if (kind === 'swipe') searchTurned.delete(edit.id), swipeChoice.set(edit.id, Math.min(edit.swipe, swipeCount(plan.drawer.items.find(item => item.id === edit.id)) - 1));
         ctx.chatMetadata.tainted = true;
         ctx.chat.length = 0;
         for (const message of plan.chat) ctx.chat.push(message);
@@ -427,7 +451,7 @@ function close(discardEdit = false) {
     if (mirror) mirror.style.disabled = true;
     clearArchiveCache();
     snapshot = []; selected.clear(); search = ''; editing = null; selectionUi = null;
-    reader = false; expanded.clear(); composing = false; versionChoice.clear(); swipeChoice.clear();
+    reader = false; expanded.clear(); composing = false; versionChoice.clear(); swipeChoice.clear(); searchTurned.clear();
     editMode = false; readerKey = null; readerItems = []; readerReturn = null; readerRevision = null; folderView = 'all'; chatView = 'all'; others = null;
 }
 
@@ -544,7 +568,7 @@ function render() {
     const otherItems = scoped && others?.status === 'ready' ? others.items : [];
     const total = drawer.items.length + otherItems.length;
     for (const [key, label, count] of [['archive', '보관함', total], ['select', '메시지 보관하기', null]]) {
-        const tab = button(label, () => { if (view === key) return; view = key; page = 0; search = ''; editMode = false; selected.clear(); expanded.clear(); render(); }, 'cd-tab');
+        const tab = button(label, () => { if (view === key) return; view = key; page = 0; search = ''; turnToMatches(); editMode = false; selected.clear(); expanded.clear(); render(); }, 'cd-tab');
         tab.prepend(icon(key === 'archive' ? 'star' : 'all'));
         if (count !== null) tab.append(el('span', 'cd-count', String(count)));
         tab.setAttribute('aria-pressed', String(view === key)); tab.disabled = locked;
@@ -559,7 +583,7 @@ function render() {
         if (composing) return;
         searchTimer = setTimeout(() => {
             if (!dialog || editing || reader) return;
-            search = input.value; page = 0; expanded.clear();
+            search = input.value; page = 0; expanded.clear(); turnToMatches();
             const focused = document.activeElement === input;
             const start = input.selectionStart, end = input.selectionEnd;
             render();
@@ -1022,7 +1046,7 @@ function swipePager(item, refresh) {
     const count = swipeCount(item);
     if (count < 2) return null;
     const at = swipeOf(item), pager = el('div', 'cd-swipes');
-    const turn = step => { swipeChoice.set(item.key, at + step); refresh(); };
+    const turn = step => { swipeChoice.set(item.key, at + step); searchTurned.delete(item.key); refresh(); };
     const previous = iconButton('left', '이전 스와이프', () => turn(-1)); previous.disabled = at <= 0;
     const next = iconButton('right', '다음 스와이프', () => turn(1)); next.disabled = at >= count - 1;
     const label = el('span', 'cd-swipe-count', `${at + 1}/${count}`); label.title = '스와이프';
@@ -1541,7 +1565,7 @@ function showScrollReader(item) {
         if (after > 0) pager.append(iconButton('down', '다음 항목 이어보기', () => showScrollReader(readerItems[(pageNo + 1) * PAGE_SIZE]), `다음 ${after}개`));
         content.append(pager);
     }
-    content.scrollReader = key => { if (sheets.has(key)) scrollTo(key); else { const it = readerItems.find(x => x.key === key); if (it) showScrollReader(it); } };
+    content.scrollReader = (key, turned) => { if (sheets.has(key)) { if (turned) redraw(sheets.get(key).item); scrollTo(key); } else { const it = readerItems.find(x => x.key === key); if (it) showScrollReader(it); } };
     scrollTo(item.key);
     content.focus({ preventScroll: true });
 }
@@ -1572,9 +1596,11 @@ function showReaderList() {
     const entry = item => {
         const node = button('', () => {
             const scroller = dialog.querySelector('.cd-scrolling');
+            const match = matchingSwipe(item, input.value, scope);
+            if (match !== null) swipeChoice.set(item.key, match);
             // Close, jump, then focus: the page is laid out once (focusing first would restyle it twice, and
             // blurring the search field first runs the page's own blur handlers).
-            if (scroller?.scrollReader) { shade.remove(); popup.remove(); scroller.scrollReader(item.key); scroller.focus({ preventScroll: true }); } else showReader(item);
+            if (scroller?.scrollReader) { shade.remove(); popup.remove(); scroller.scrollReader(item.key, match !== null); scroller.focus({ preventScroll: true }); } else showReader(item);
         }, 'cd-jump-item');
         const text = titleText(item, chosenVersion(item, versionsOf(item)));
         node.append(el('strong', '', itemTitle(item, text)), el('span', 'cd-card-meta', [speaker(item.message), numberLabel(item)].filter(Boolean).join(' · ')));
@@ -1727,14 +1753,13 @@ async function askSwipes(indices) {
             body.addEventListener('click', unfold);
             body.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); unfold(); } });
             row.append(pick, body);
-            if (at === shown) { row.classList.add('sideleaf-pick-shown'); const eye = el('i', 'fa-solid fa-eye sideleaf-pick-eye'); eye.title = '지금 보이는 스와이프'; row.append(eye); }
             section.append(row);
             return check;
         });
         const update = () => {
             const kept = checks.filter(check => check.checked).length;
             tally.textContent = `${kept}/${count}`;
-            all.checked = kept === count; all.indeterminate = kept > 0 && kept < count;
+            all.checked = kept === count;
         };
         // At least one stays: the message itself is what gets archived.
         for (const check of checks) check.addEventListener('change', () => { if (!checks.some(other => other.checked)) check.checked = true; update(); });
@@ -1886,7 +1911,7 @@ function searchScopeControl(locked, value = searchScope, onChange = null) {
     const shown = el('span', 'cd-scope-text', select.selectedOptions[0]?.textContent ?? '통합');
     select.addEventListener('change', () => {
         if (onChange) { shown.textContent = select.selectedOptions[0]?.textContent ?? ''; onChange(select.value); return; }
-        searchScope = select.value; context().accountStorage?.setItem('sideleaf.searchScope', searchScope);
+        searchScope = select.value; turnToMatches(); context().accountStorage?.setItem('sideleaf.searchScope', searchScope);
         page = 0; expanded.clear(); render();
     });
     wrap.append(shown, icon('down'), select);
