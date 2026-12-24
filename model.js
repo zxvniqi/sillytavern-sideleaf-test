@@ -85,6 +85,17 @@ function withoutSwipes(message) {
     return rest;
 }
 
+// Another swipe takes over as the one showing: its text, extras and dates, as SillyTavern does on a swipe.
+function showSwipe(message, text, info) {
+    const { display_text: _, ...extra } = message.extra ?? {};
+    message.mes = text;
+    message.extra = info?.extra ? structuredClone(info.extra) : extra;
+    if (info?.send_date) message.send_date = info.send_date;
+    for (const name of ['gen_started', 'gen_finished']) {
+        if (info?.[name]) message[name] = info[name]; else delete message[name];
+    }
+}
+
 // Only the chosen swipes of a message. When the one showing is not among them, the next kept one (or the
 // last) shows instead; a single kept swipe leaves a plain message.
 export function pickSwipes(message, keep) {
@@ -95,9 +106,8 @@ export function pickSwipes(message, keep) {
     if (!kept.length) kept.push(shown);
     const next = { ...message };
     if (!kept.includes(shown)) {
-        const to = kept.find(i => i > shown) ?? kept.at(-1), { display_text: _, ...extra } = message.extra ?? {};
-        next.mes = all[to];
-        next.extra = message.swipe_info?.[to]?.extra ? structuredClone(message.swipe_info[to].extra) : extra;
+        const to = kept.find(i => i > shown) ?? kept.at(-1);
+        showSwipe(next, all[to], message.swipe_info?.[to]);
         next.swipe_id = kept.indexOf(to);
     } else next.swipe_id = kept.indexOf(shown);
     if (kept.length === 1) return withoutSwipes(next);
@@ -218,8 +228,9 @@ export function readingVersions(item, swipe = savedSwipe(item)) {
     const versions = [];
     if (swipe !== savedSwipe(item) && typeof item.message?.swipes?.[swipe] === 'string') {
         const text = item.message.swipes[swipe], shown = item.message.swipe_info?.[swipe]?.extra?.display_text;
-        if (typeof shown === 'string' && shown.trim() && shown !== text) versions.push({ key: 'translation', label: '번역·표시문', text: shown });
-        versions.push({ key: 'original', label: '원문', text });
+        const label = (key, name) => item.swipeEdits?.[swipe]?.includes(key) ? `${name}(수정)` : name;
+        if (typeof shown === 'string' && shown.trim() && shown !== text) versions.push({ key: 'translation', label: label('translation', '번역·표시문'), text: shown });
+        versions.push({ key: 'original', label: label('original', '원문'), text });
         return versions;
     }
     // Versions changed in 별지 carry a "(수정)" mark so the edit stays visible.
@@ -258,7 +269,10 @@ export function editPlan(chat, drawer, itemId, title, change, idFactory, now = D
                 message.swipe_info = Array.isArray(message.swipe_info) ? message.swipe_info : [];
                 message.swipe_info[at] = { ...message.swipe_info[at], extra: { ...message.swipe_info[at]?.extra, display_text: text } };
             } else throw new Error('수정할 본문을 다시 골라주세요.');
-            return { ...next, message, editedAt: now };
+            // Which versions of the other swipes were changed, one entry per swipe ("(수정)" marks).
+            const swipeEdits = message.swipes.map((_, i) => item.swipeEdits?.[i] ?? []);
+            swipeEdits[at] = [...new Set([...swipeEdits[at], change.key])];
+            return { ...next, message, swipeEdits, editedAt: now };
         }
         if (change.key === 'original' || change.key === 'translation') {
             // A new message object, so the archive stores a new payload and earlier saves stay intact.
@@ -324,14 +338,15 @@ export function deleteSwipePlan(chat, drawer, itemId, at, idFactory, now = Date.
     message.swipes.splice(at, 1);
     if (Array.isArray(message.swipe_info)) message.swipe_info.splice(at, 1);
     let next = { ...item, message, editedAt: now };
+    if (item.swipeEdits) next.swipeEdits = item.swipeEdits.filter((_, i) => i !== at);
     if (at === shown) {
-        const to = Math.min(at, message.swipes.length - 1), { display_text: _, ...extra } = message.extra ?? {};
+        const to = Math.min(at, message.swipes.length - 1);
         message.swipe_id = to;
-        message.mes = message.swipes[to];
-        message.extra = message.swipe_info?.[to]?.extra ? structuredClone(message.swipe_info[to].extra) : extra;
+        showSwipe(message, message.swipes[to], message.swipe_info?.[to]);
         // What was captured or rewritten for the removed text goes with it.
         const { screenText: __, screenTextComplete: ___, editedText: ____, editedKeys: _____, ...rest } = next;
         next = rest;
+        if (next.swipeEdits?.[to]?.length) next.editedKeys = [...next.swipeEdits[to]];
     } else message.swipe_id = at < shown ? shown - 1 : shown;
     const items = drawer.items.map(entry => entry.id === itemId ? next : entry);
     return { chat: chat.slice(), drawer: { ...drawer, revision: idFactory(), items }, affected: [item] };

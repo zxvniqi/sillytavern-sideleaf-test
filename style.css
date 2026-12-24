@@ -294,6 +294,7 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
     #sideleaf-dialog .cd-reader-foot .cd-reader-nav { width: 100%; justify-content: space-between; }
     #sideleaf-dialog .cd-reader-foot .cd-icon-button { width: 44px; height: 40px; flex-basis: 44px; }
     #sideleaf-dialog.cd-reading .cd-status { bottom: 72px; }
+    #sideleaf-dialog .cd-swipes .cd-icon-button { width: 44px; height: 40px; min-height: 40px; flex-basis: 44px; }
 }
 
 /* Inside the search pill and select pill the frame belongs to 별지; themes that style every field
@@ -380,10 +381,13 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 .sideleaf-pick-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sideleaf-pick-count { flex: none; opacity: .65; font-weight: 400; font-variant-numeric: tabular-nums; }
 .sideleaf-pick-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; }
-.sideleaf-pick-check { flex: none; display: flex; align-items: center; gap: 6px; min-width: 44px; min-height: 28px; cursor: pointer; }
+.sideleaf-pick-check { flex: none; align-self: stretch; display: flex; align-items: flex-start; gap: 6px; min-width: 44px; margin: -6px 0; padding: 6px 0; font-size: .92em; line-height: 1.45; cursor: pointer; }
 .sideleaf-pick input[type="checkbox"] { flex: none; margin: 0; }
+.sideleaf-pick-check input[type="checkbox"] { margin-top: .2em; }
+/* Some of them ticked: a dash, since themes draw this state the same as an empty box. */
+.sideleaf-pick-head input[type="checkbox"]:indeterminate { background-image: linear-gradient(currentColor, currentColor) !important; background-size: 55% 2px !important; background-position: center !important; background-repeat: no-repeat !important; }
 .sideleaf-pick-number { opacity: .65; font-variant-numeric: tabular-nums; }
 .sideleaf-pick-text { flex: 1 1 auto; min-width: 0; font-size: .92em; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .sideleaf-pick-text.sideleaf-open { display: block; overflow: visible; }
 .sideleaf-pick-row:has(input:not(:checked)) .sideleaf-pick-text { opacity: .45; }
-.sideleaf-pick-eye { flex: none; padding-top: 5px; font-size: .85em; opacity: .65; }
+.sideleaf-pick-eye { flex: none; font-size: .85em; line-height: 1.57; opacity: .65; }

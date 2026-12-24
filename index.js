@@ -211,7 +211,7 @@ function matchesQuery(item, raw, scope = 'all') {
     const query = raw.trim().toLocaleLowerCase();
     if (!query) return true;
     const bodies = readingVersions(item).map(v => v.text);
-    const fields = scope === 'title' ? [itemTitle(item, versionsOf(item)[0]?.text ?? '')]
+    const fields = scope === 'title' ? [itemTitle(item, titleText(item, versionsOf(item)[0]))]
         : scope === 'body' ? bodies
         : [item.title, item.message.name, ...bodies];
     return fields.some(text => typeof text === 'string' && text.toLocaleLowerCase().includes(query));
@@ -238,6 +238,12 @@ function versionsOf(item) {
 }
 function chosenVersion(item, versions) {
     return versions.find(v => v.key === versionChoice.get(item.key)) || versions[0];
+}
+// An untitled item is named after the swipe it was archived with, so its name (and the ‹ › under it)
+// stays put while its other swipes are turned through.
+function titleText(item, current) {
+    if (item.title || swipeOf(item) === savedSwipe(item)) return current?.text ?? '';
+    return fullDetailsText(chosenVersion(item, readingVersions(item)).text);
 }
 function speaker(message) {
     return message.name || (message.is_user ? '사용자' : 'AI');
@@ -334,6 +340,8 @@ async function commit(kind, edit = null) {
                 chat_metadata: structuredClone({ ...ctx.chatMetadata, [KEY]: plan.drawer }) }, ...structuredClone(plan.chat)] };
         ctx.chatMetadata[KEY] = pointer;
         loaded = {key:storageKey(ctx),drawer:plan.drawer};
+        // Stay where the removed swipe was: its neighbour moves into that place.
+        if (kind === 'swipe') swipeChoice.set(edit.id, Math.min(edit.swipe, swipeCount(plan.drawer.items.find(item => item.id === edit.id)) - 1));
         ctx.chatMetadata.tainted = true;
         ctx.chat.length = 0;
         for (const message of plan.chat) ctx.chat.push(message);
@@ -1158,8 +1166,6 @@ async function removeItem(item) {
     if (isLocked() || swipeOf(item) !== at) return;
     if (answer === 2) {
         if (reader) readerReturn = item.key;
-        // Stay where the removed one was: its neighbour moves into that place.
-        swipeChoice.set(item.key, Math.min(at, count - 2));
         commit('swipe', { id: item.key, swipe: at });
     } else if (answer === 1 || answer === true) {
         if (reader) { reader = false; readerKey = null; }
@@ -1202,7 +1208,7 @@ function row(item) {
     const name = speaker(item.message);
     if (archive) {
         // Untitled items show the opening text once, as a two-line title, instead of repeating it below.
-        main.append(el('strong', `cd-card-title${item.title ? '' : ' cd-untitled'}`, itemTitle(item, current.text, 200)));
+        main.append(el('strong', `cd-card-title${item.title ? '' : ' cd-untitled'}`, itemTitle(item, titleText(item, current), 200)));
         const meta = [name, numberLabel(item), new Date(item.archivedAt).toLocaleDateString()].filter(Boolean);
         if (versions.length > 1) meta.push(current.label);
         const line = el('span', 'cd-card-meta');
@@ -1412,7 +1418,7 @@ function showReader(item) {
     bar.append(back, makeNav(), withReadMode(itemTools(item, versions, current, () => showReader(item), true), item));
     const content = el('div', 'cd-reading-content');
     const sheet = el('article', 'cd-page');
-    sheet.append(el('h1', 'cd-page-title', itemTitle(item, current.text)), el('p', 'cd-page-meta', pageMeta(item, current)), swipePager(item, () => showReader(item)) ?? '', contentBlock(item, current));
+    sheet.append(el('h1', 'cd-page-title', itemTitle(item, titleText(item, current))), el('p', 'cd-page-meta', pageMeta(item, current)), swipePager(item, () => showReader(item)) ?? '', contentBlock(item, current));
     content.append(sheet);
     const controls = 'button,select,input,textarea';
     // Horizontal touch swipes page through items; vertical scrolling stays native.
@@ -1460,7 +1466,7 @@ function showScrollReader(item) {
         const current = chosenVersion(it, versionsOf(it));
         const sheet = el('article', 'cd-page'); sheet.dataset.key = it.key;
         const body = el('div', 'cd-page-pending');
-        sheet.append(el('h1', 'cd-page-title', itemTitle(it, current.text)), el('p', 'cd-page-meta', pageMeta(it, current)), swipePager(it, () => redraw(it)) ?? '', body);
+        sheet.append(el('h1', 'cd-page-title', itemTitle(it, titleText(it, current))), el('p', 'cd-page-meta', pageMeta(it, current)), swipePager(it, () => redraw(it)) ?? '', body);
         content.append(sheet); sheets.set(it.key, { item: it, sheet, body, filled: false });
     }
     // Bodies are drawn as they come near the screen, so a long archive opens at once.
@@ -1493,7 +1499,7 @@ function showScrollReader(item) {
     const redraw = it => {
         const entry = sheets.get(it.key), now = chosenVersion(it, versionsOf(it));
         entry.filled = true; entry.body.replaceWith(entry.body = contentBlock(it, now));
-        entry.sheet.querySelector('.cd-page-title').textContent = itemTitle(it, now.text);
+        entry.sheet.querySelector('.cd-page-title').textContent = itemTitle(it, titleText(it, now));
         entry.sheet.querySelector('.cd-page-meta').textContent = pageMeta(it, now);
         entry.sheet.querySelector('.cd-swipes')?.replaceWith(swipePager(it, () => redraw(it)));
         setCurrent(it.key);
@@ -1570,7 +1576,7 @@ function showReaderList() {
             // blurring the search field first runs the page's own blur handlers).
             if (scroller?.scrollReader) { shade.remove(); popup.remove(); scroller.scrollReader(item.key); scroller.focus({ preventScroll: true }); } else showReader(item);
         }, 'cd-jump-item');
-        const text = chosenVersion(item, versionsOf(item)).text;
+        const text = titleText(item, chosenVersion(item, versionsOf(item)));
         node.append(el('strong', '', itemTitle(item, text)), el('span', 'cd-card-meta', [speaker(item.message), numberLabel(item)].filter(Boolean).join(' · ')));
         if (item.key === readerKey) node.setAttribute('aria-current', 'true');
         return node;
@@ -1616,7 +1622,7 @@ function moveEditor(item) {
     if (busy || pending) return;
     editing = item.key;
     const ids = archiveItems().map(x => x.key);
-    const label = el('label', 'cd-field'); label.append(el('span', 'cd-field-label', `「${itemTitle(item, versionsOf(item)[0].text, 40)}」을 몇 번째로 옮길까요?`));
+    const label = el('label', 'cd-field'); label.append(el('span', 'cd-field-label', `「${itemTitle(item, titleText(item, versionsOf(item)[0]), 40)}」을 몇 번째로 옮길까요?`));
     const input = el('input', 'cd-input'); input.type = 'number'; input.min = '1'; input.max = String(ids.length); input.value = String(ids.indexOf(item.key) + 1); input.inputMode = 'numeric';
     label.append(input);
     const save = () => {
@@ -1696,6 +1702,8 @@ async function archiveFromMessage(button) {
 // nothing to choose). null when called off. Every swipe is listed with its text; unticked ones are dropped.
 async function askSwipes(indices) {
     const ctx = context(), chat = ctx.chat;
+    // Nothing to ask when archiving is about to be refused anyway (every message chosen, or a reply still coming).
+    if (indices.length >= chat.length || isGenerating()) return true;
     const swiped = [...indices].sort((a, b) => a - b).filter(i => Array.isArray(chat[i]?.swipes) && chat[i].swipes.length > 1);
     if (!swiped.length || typeof ctx.callGenericPopup !== 'function' || ctx.POPUP_TYPE?.CONFIRM === undefined) return true;
     const box = el('div', 'sideleaf-pick'), lists = new Map();
@@ -1741,9 +1749,9 @@ async function askSwipes(indices) {
     for (const [index, checks] of lists) keep[index] = checks.flatMap((check, at) => check.checked ? [at] : []);
     return keep;
 }
-// Message text for a quick look: markup and code fences out, line breaks kept.
+// Message text for a quick look: markup and markdown marks out, line breaks kept.
 function plainText(text) {
-    return String(text ?? '').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim() || '(본문 없음)';
+    return String(text ?? '').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/[*~`]+/g, '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim() || '(본문 없음)';
 }
 async function archiveSelected() {
     if (busy || pending) return;
@@ -1841,7 +1849,7 @@ function exportItems(items, kind) {
         const text = items.map(item => {
             const version = chosenVersion(item, versionsOf(item));
             const meta = [speaker(item.message), numberLabel(item), new Date(item.archivedAt).toLocaleString()].filter(Boolean).join(' · ');
-            return `${itemTitle(item, version.text)}\n${meta}\n\n${version.text}`;
+            return `${itemTitle(item, titleText(item, version))}\n${meta}\n\n${version.text}`;
         }).join('\n\n────────\n\n');
         blob = new Blob([text], { type: 'text/plain' }); name = `${base}.txt`;
     } else {
