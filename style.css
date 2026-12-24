@@ -383,7 +383,7 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 .sideleaf-pick-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; }
 .sideleaf-pick-check { flex: none; align-self: stretch; display: flex; align-items: flex-start; gap: 6px; min-width: 44px; margin: -6px 0; padding: 6px 0; font-size: .92em; line-height: 1.45; cursor: pointer; }
 .sideleaf-pick input[type="checkbox"] { flex: none; margin: 0; }
-.sideleaf-pick-check input[type="checkbox"] { margin-top: .2em; }
+.sideleaf-pick-check input[type="checkbox"] { align-self: flex-start; margin-top: .2em; }
 /* Some of them ticked: a dash, since themes draw this state the same as an empty box. */
 .sideleaf-pick-head input[type="checkbox"]:indeterminate { background-image: linear-gradient(currentColor, currentColor) !important; background-size: 55% 2px !important; background-position: center !important; background-repeat: no-repeat !important; }
 .sideleaf-pick-number { opacity: .65; font-variant-numeric: tabular-nums; }
