@@ -1740,19 +1740,19 @@ async function askSwipes(indices) {
         const section = el('section', 'sideleaf-pick-message'), head = el('label', 'sideleaf-pick-head');
         const all = el('input'); all.type = 'checkbox'; all.checked = true; all.setAttribute('aria-label', '스와이프 모두 보관');
         const tally = el('span', 'sideleaf-pick-count');
-        head.append(all, el('span', 'sideleaf-pick-name', `#${index} ${message.name ?? ''}`.trim()), tally);
+        head.append(el('span', 'sideleaf-pick-name', `#${index} ${message.name ?? ''}`.trim()), tally, all);
         section.append(head);
         const checks = message.swipes.map((text, at) => {
             const row = el('div', 'sideleaf-pick-row'), pick = el('label', 'sideleaf-pick-check');
             const check = el('input'); check.type = 'checkbox'; check.checked = true; check.setAttribute('aria-label', `스와이프 ${at + 1} 보관`);
-            pick.append(check, el('span', 'sideleaf-pick-number', String(at + 1)));
+            pick.append(check);
             const seen = at === shown ? message.extra?.display_text : message.swipe_info?.[at]?.extra?.display_text;
             const body = el('div', 'sideleaf-pick-text', plainText(typeof seen === 'string' && seen.trim() ? seen : text));
             body.tabIndex = 0; body.setAttribute('role', 'button'); body.title = '펼치기·접기';
             const unfold = () => body.classList.toggle('sideleaf-open');
             body.addEventListener('click', unfold);
             body.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); unfold(); } });
-            row.append(pick, body);
+            row.append(el('span', 'sideleaf-pick-number', String(at + 1)), body, pick);
             section.append(row);
             return check;
         });

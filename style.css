@@ -377,14 +377,15 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 .sideleaf-pick { text-align: left; display: flex; flex-direction: column; gap: 14px; }
 .sideleaf-pick-title { margin: 0; font-size: 1.05em; text-align: center; }
 .sideleaf-pick-message { display: flex; flex-direction: column; gap: 2px; }
+.sideleaf-pick input[type="checkbox"] { flex: none; margin: 0; }
 .sideleaf-pick-head { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-weight: 600; cursor: pointer; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
-.sideleaf-pick-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sideleaf-pick-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sideleaf-pick-count { flex: none; opacity: .65; font-weight: 400; font-variant-numeric: tabular-nums; }
 .sideleaf-pick-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; }
-.sideleaf-pick-check { flex: none; align-self: stretch; display: flex; align-items: flex-start; gap: 6px; min-width: 44px; margin: -6px 0; padding: 6px 0; font-size: .92em; line-height: 1.45; cursor: pointer; }
-.sideleaf-pick input[type="checkbox"] { flex: none; margin: 0; }
+.sideleaf-pick-head input[type="checkbox"] { margin-left: auto; }
+.sideleaf-pick-check { flex: none; align-self: stretch; display: flex; align-items: flex-start; justify-content: flex-end; min-width: 36px; margin: -6px 0; padding: 6px 0; font-size: .92em; line-height: 1.45; cursor: pointer; }
 .sideleaf-pick-check input[type="checkbox"] { align-self: flex-start; margin-top: .2em; }
-.sideleaf-pick-number { opacity: .65; font-variant-numeric: tabular-nums; }
+.sideleaf-pick-number { flex: none; min-width: 1.5em; font-size: .92em; line-height: 1.45; opacity: .65; font-variant-numeric: tabular-nums; }
 .sideleaf-pick-text { flex: 1 1 auto; min-width: 0; font-size: .92em; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .sideleaf-pick-text.sideleaf-open { display: block; overflow: visible; }
 .sideleaf-pick-row:has(input:not(:checked)) .sideleaf-pick-text { opacity: .45; }
