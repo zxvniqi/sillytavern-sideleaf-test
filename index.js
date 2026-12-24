@@ -1740,7 +1740,7 @@ async function askSwipes(indices) {
         const section = el('section', 'sideleaf-pick-message'), head = el('label', 'sideleaf-pick-head');
         const all = el('input'); all.type = 'checkbox'; all.checked = true; all.setAttribute('aria-label', '스와이프 모두 보관');
         const tally = el('span', 'sideleaf-pick-count');
-        head.append(el('span', 'sideleaf-pick-name', `#${index} ${message.name ?? ''}`.trim()), tally, all);
+        head.append(el('span', 'sideleaf-pick-name', `#${index}`), tally, all);
         section.append(head);
         const checks = message.swipes.map((text, at) => {
             const row = el('div', 'sideleaf-pick-row'), pick = el('label', 'sideleaf-pick-check');
