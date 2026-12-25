@@ -413,7 +413,7 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 
 /* QR space: the frame stays in the dialog all the time; out of sight, it keeps its size and goes on working */
 #sideleaf-dialog .cd-space { order: 2; flex: 1; min-height: 0; position: relative; }
-#sideleaf-dialog .cd-space.cd-parked { position: absolute; inset: 120px 0 190px; opacity: 0; pointer-events: none; z-index: -1; visibility: hidden; }
+#sideleaf-dialog .cd-space.cd-parked { position: absolute; inset: 120px 0 auto; height: var(--sl-space-height, calc(100% - 310px)); opacity: 0; pointer-events: none; z-index: -1; visibility: hidden; }
 #sideleaf-dialog .cd-space-frame { display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent; }
 #sideleaf-dialog .cd-space ~ .cd-quick { order: 3; }
 #sideleaf-dialog .cd-space ~ .cd-status { order: 4; }

@@ -1775,17 +1775,17 @@ function avatarOf(bot) {
 // Everything 별지 shows goes through here: the QR space's frame stays in place, and in the page, throughout.
 function show(...nodes) {
     const host = space?.host, stay = nodes.find(node => node.parentNode === dialog);
+    const away = !(view === 'qr' && !editing && !reader && dialog.open !== false && space?.showing(shownBot()));
+    if (host && away && !host.classList.contains('cd-parked')) space.park(true);
     for (const node of [...dialog.childNodes]) if (node !== host && node !== stay) node.remove();
     if (host && host.parentNode !== dialog) dialog.prepend(host);
     if (host) {
-        const away = !(view === 'qr' && !editing && !reader && dialog.open !== false && space.showing(shownBot()));
-        if (away && !host.classList.contains('cd-parked')) space.park(true);
         host.classList.toggle('cd-parked', away);
-        if (!away) space.park(false);
     }
     // A node still in place keeps its focus (and the phone's keyboard); the rest goes around it.
     if (stay) { const at = nodes.indexOf(stay); stay.before(...nodes.slice(0, at)); stay.after(...nodes.slice(at + 1)); }
     else dialog.append(...nodes);
+    if (host && !away) space.park(false);
 }
 function fillTabs(tabs, ctx, total, locked) {
     for (const [key, label, name] of [['archive', '보관함', 'star'], ['select', '보관하기', 'all'], ['qr', 'QR', 'bolt']]) {

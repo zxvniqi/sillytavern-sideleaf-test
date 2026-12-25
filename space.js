@@ -545,6 +545,8 @@ export class QrSpace {
     }
     // Out of sight the page loses its place. It comes back where it was, or at a result made meanwhile.
     park(away) {
+        // The same height unseen: a page that changes size scrolls by itself.
+        if (away && this.host.offsetHeight) this.host.style.setProperty('--sl-space-height', `${this.host.getBoundingClientRect().height}px`);
         if (this.state !== 'ready' || away === Boolean(this.place)) return;
         const chat = this.window.document.getElementById('chat'), key = targetKey(this.target);
         if (away) { this.place = { key, top: chat.scrollTop, length: this.inner.chat.length }; return; }
