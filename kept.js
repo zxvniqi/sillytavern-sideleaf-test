@@ -43,6 +43,10 @@ export class KeptResults {
         this.tail = next.catch(() => {});
         return next;
     }
+    // Results belong to a chat by its file name, so they follow when it is renamed.
+    async renameChat(avatar, from, to) {
+        if ((await this.load(avatar)).some(item => item.chat === from)) await this.change(avatar, items => items.map(item => item.chat === from ? { ...item, chat: to } : item));
+    }
     // A renamed bot has a new avatar file; what was kept moves along.
     async rename(from, to) {
         const items = await this.load(from);

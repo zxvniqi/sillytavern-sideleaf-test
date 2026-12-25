@@ -12,8 +12,11 @@ export function classify(url, method, origin) {
     let target;
     try { target = new URL(url, origin); } catch { return 'save'; }
     if (!/^https?:$/.test(target.protocol)) return 'pass';
+    if (/^(?:DELETE|PUT|PATCH)$/i.test(method)) return 'save';
     if (target.origin !== origin) return 'cost';
     const path = target.pathname;
+    if (path.startsWith('/proxy/')) return 'cost';
+    if (path.startsWith('/api/extra/')) return 'pass';
     if (SAVE.test(path)) return 'save';
     if (READ.test(path)) return 'pass';
     return COSTLY.test(path) ? 'cost' : 'save';
@@ -24,6 +27,13 @@ export function savedAnswer(url, body, origin) {
     const path = new URL(url, origin).pathname;
     if (path === '/api/files/upload' && typeof body === 'string') {
         try { return { path: `/user/files/${JSON.parse(body).name}` }; } catch { /* the plain answer below */ }
+    }
+    // A picture made in the space is not stored on the server; it is shown from the answer itself.
+    if (path === '/api/images/upload' && typeof body === 'string') {
+        try {
+            const { image, format } = JSON.parse(body);
+            return { path: `data:image/${!format || format === 'jpg' ? format ? 'jpeg' : 'png' : format};base64,${String(image).replace(/^data:[^,]*,/, '')}` };
+        } catch { /* the plain answer below */ }
     }
     return { ok: true, result: 'ok' };
 }
@@ -78,6 +88,7 @@ export function guardWindow(W, rules) {
         if (kind === 'save') { rules.saving(path, init?.body); return real(savedAnswer(url, init?.body, origin)); }
         if (kind === 'cost') {
             if (!rules.allowed()) throw new W.DOMException('QR 공간에서는 직접 누른 작업만 AI에 보냅니다.', 'AbortError');
+            rules.paying?.();
             try { return await native(input, init); } finally { rules.spent(); }
         }
         rules.inflight(1);
@@ -105,12 +116,12 @@ export function guardWindow(W, rules) {
 }
 
 // Browser storage is shared with the main page. The space writes to a copy of its own, except the entries
-// `through` lets pass (running totals the person keeps, such as costs).
-export function guardStorage(W, through) {
+// `through` lets pass (running totals the person keeps, such as costs). Frames inside it share that copy: `layers`.
+export function guardStorage(W, through, layers = { local: new Map(), session: new Map() }) {
     const store = W.Storage?.prototype;
     if (store) {
-        const { getItem, setItem, removeItem } = store, own = new WeakMap();
-        const layer = area => { if (!own.has(area)) own.set(area, new Map()); return own.get(area); };
+        const { getItem, setItem, removeItem } = store, local = W.localStorage;
+        const layer = area => area === local ? layers.local : layers.session;
         store.setItem = function (key, value) { key = String(key); if (through(key)) return setItem.call(this, key, value); layer(this).set(key, String(value)); };
         store.getItem = function (key) { key = String(key); const mine = layer(this); return mine.has(key) ? mine.get(key) : getItem.call(this, key); };
         store.removeItem = function (key) { key = String(key); if (through(key)) return removeItem.call(this, key); layer(this).set(key, null); };

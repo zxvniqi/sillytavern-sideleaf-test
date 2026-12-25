@@ -23,7 +23,7 @@ const SHARED_STORAGE = key => key.startsWith('gemini_cost_');
 // Only the messages show: the bars, panels and input around them belong to the main page.
 const STYLE = `
 #top-bar, #top-settings-holder, #form_sheld, #left-nav-panel, #right-nav-panel, #expression-wrapper, #visual-novel-wrapper, #loader, #preloader,
-body.sideleaf-fold #chat > .mes.sideleaf-old, body.sideleaf-fold #show_more_messages { display: none !important; }
+body.sideleaf-fold #chat > .mes.sideleaf-old, body.sideleaf-fold #show_more_messages, #chat .mes .avatar { display: none !important; }
 #sheld { position: fixed !important; inset: 0 auto auto 0 !important; width: 100vw !important; max-width: none !important; height: 100vh !important; min-height: 0 !important; max-height: none !important; margin: 0 !important; padding: 0 !important; transform: none !important; }
 #chat { flex: 1 1 auto !important; height: 100% !important; max-height: none !important; border-radius: 0 !important; margin: 0 !important; }
 .sideleaf-space-star { opacity: .55; }
@@ -38,9 +38,9 @@ export class QrSpace {
     constructor({ context, changed, star }) {
         this.context = context; this.changed = changed; this.star = star;
         this.host = null; this.frame = null; this.target = null; this.state = 'off'; this.error = '';
-        this.running = null; this.waiting = null; this.ended = 0; this.tap = { from: 0, until: 0 }; this.reads = 0;
+        this.running = null; this.waiting = null; this.tap = { from: 0, until: 0 }; this.reads = 0;
         this.fold = true; this.old = new WeakSet(); this.tail = Promise.resolve(); this.opening = null;
-        this.results = new Map(); this.synced = {}; this.settled = false; this.epoch = 0;
+        this.results = new Map(); this.synced = {}; this.settled = false; this.epoch = 0; this.absent = '';
         try { this.results = new Map(JSON.parse(sessionStorage.getItem('sideleaf.space') || '[]')); } catch { /* start empty */ }
     }
     get alive() { return Boolean(this.frame); }
@@ -59,7 +59,7 @@ export class QrSpace {
 
     open(target) {
         if (this.opening && targetKey(this.wanted) === targetKey(target)) return this.opening;
-        if (this.showing(target) && !this.opening) return Promise.resolve();
+        if (this.showing(target) && !this.opening && !this.stale()) return Promise.resolve();
         this.wanted = target;
         const opening = this.queue(async () => {
             // Asked for another chat meanwhile: only the last one asked for is opened.
@@ -69,7 +69,7 @@ export class QrSpace {
                 if (!this.showing(target)) await this.show(target);
             } catch (error) {
                 console.error('[Sideleaf] QR space', error);
-                if (!this.alive || this.state !== 'ready') { this.drop(); this.set('error', error.message || String(error)); }
+                if (this.state !== 'error' && (!this.alive || this.state !== 'ready')) this.fail(error);
                 throw error;
             }
         }).finally(() => { if (this.opening === opening) this.opening = null; });
@@ -77,24 +77,40 @@ export class QrSpace {
         return this.opening = opening;
     }
 
+    fail(error) { this.drop(); this.set('error', error.message || String(error)); }
+    // Waits for something in the frame, but no longer than the frame is there: what a removed page promised never comes.
+    inside(promise) { return Promise.race([promise, this.gone]); }
+
     // ---- Starting the second SillyTavern ----
     async boot() {
         this.drop(); this.set('opening');
-        const epoch = this.epoch, page = await fetch(at(''), { cache: 'no-cache' }).then(response => {
+        this.gone = new Promise((_, reject) => { this.cut = reject; });
+        this.gone.catch(() => {});
+        const epoch = this.epoch, coming = fetch(at(''), { cache: 'no-cache' }).then(response => {
             if (!response.ok) throw new Error('QR 공간을 열지 못했습니다.');
             return response.text();
         });
+        const ctx = this.context(), headers = ctx.getRequestHeaders();
+        const ask = (path, init) => fetch(path, init).then(response => { if (!response.ok) throw new Error(`${path} ${response.status}`); return response.json(); });
+        // SillyTavern asks for these one after another while it starts. They are fetched together, ahead of time;
+        // what this page already has (token, characters) or the space does not show (recent chats) is not asked for at all.
+        const found = ask('/api/extensions/discover').then(list => this.wanting(list));
+        this.given = {
+            '/csrf-token': { token: headers['X-CSRF-Token'] },
+            '/version': ask('/version'),
+            '/api/secrets/read': ask('/api/secrets/read', { method: 'POST', headers, body: '{}' }),
+            '/api/extensions/discover': found,
+            '/api/characters/all': () => copy(this.context().characters).map(character => character.avatar === this.target?.avatar ? { ...character, chat: this.target.chat } : character),
+            '/api/chats/recent': [],
+        };
+        if (!headers['X-CSRF-Token']) delete this.given['/csrf-token'];
+        found.then(list => { for (const { name } of list) this.given[`/scripts/extensions/${name}/manifest.json`] ??= ask(`/scripts/extensions/${name}/manifest.json`); }).catch(() => {});
+        const page = await coming;
         const head = /<head[^>]*>/i;
         if (!head.test(page)) throw new Error('이 실리태번에서는 QR 공간을 열 수 없습니다.');
         [this.mainWorld, this.mainPersonas] = await Promise.all(['scripts/world-info.js', 'scripts/personas.js'].map(path => import(at(path))));
-        const ctx = this.context(), headers = ctx.getRequestHeaders();
-        const ask = (path, init) => fetch(path, init).then(response => { if (!response.ok) throw new Error(`${path} ${response.status}`); return response.json(); });
-        // Asked for ahead, while the frame reads its scripts; the character list is the one this page already has.
-        this.given = {
-            '/version': ask('/version'),
-            '/api/settings/get': ask('/api/settings/get', { method: 'POST', headers, body: '{}', cache: 'no-cache' }).then(all => this.trim(all)),
-            '/api/characters/all': () => copy(this.context().characters),
-        };
+        // The server answers nothing else while it gathers these, so they come after the page itself.
+        this.given['/api/settings/get'] = ask('/api/settings/get', { method: 'POST', headers, body: '{}', cache: 'no-cache' }).then(all => this.trim(all));
         for (const value of Object.values(this.given)) value.catch?.(() => {});
         this.note();
         if (!this.host?.isConnected) throw new Error('QR 공간이 닫혔습니다.');
@@ -108,13 +124,23 @@ export class QrSpace {
         doc.close();
         await this.started(epoch);
         const W = this.window;
-        [this.core, this.world, this.personas, this.qr, this.commands] = await Promise.all(
+        [this.core, this.world, this.personas, this.qr, this.commands] = await this.inside(Promise.all(
             ['script.js', 'scripts/world-info.js', 'scripts/personas.js', 'scripts/extensions/quick-reply/src/QuickReplySet.js', 'scripts/slash-commands.js']
-                .map(path => W.eval(`import(${JSON.stringify(at(path))})`)));
+                .map(path => W.eval(`import(${JSON.stringify(at(path))})`))));
         this.dress(); this.watch();
     }
+    // The extensions the space loads: those switched on, without the ones it does not need.
+    wanting(list) {
+        const off = new Set(this.context().extensionSettings.disabledExtensions || []);
+        return list.filter(({ name }) => !off.has(name) && !SKIP.has(name.replace(/^third-party\//, '')));
+    }
     trim(all) {
-        const own = JSON.parse(all.settings), ext = own.extension_settings ??= {};
+        const own = JSON.parse(all.settings), ctx = this.context();
+        // The main page's settings as they are now, which may not have been saved yet.
+        own.main_api = ctx.mainApi;
+        own.user_avatar = this.mainPersonas?.user_avatar ?? own.user_avatar;
+        for (const [key, live] of [['oai_settings', ctx.chatCompletionSettings], ['textgenerationwebui_settings', ctx.textCompletionSettings], ['power_user', ctx.powerUserSettings], ['extension_settings', ctx.extensionSettings]]) if (live) own[key] = JSON.parse(JSON.stringify(live));
+        const ext = own.extension_settings ??= {};
         const named = name => name.startsWith('third-party/') ? name.slice(12) : name;
         const names = new Set([...SKIP].flatMap(name => [name, `third-party/${name}`]));
         ext.disabledExtensions = [...new Set([...(ext.disabledExtensions || []), ...[...names].filter(name => SKIP.has(named(name)))])];
@@ -136,40 +162,70 @@ export class QrSpace {
             await wait(40);
         }
     }
+    // Leave for paid requests: 20 seconds from a tap, longer while what it started goes on.
+    leave(ms) { this.tap = { from: Date.now(), until: Date.now() + ms }; }
+    // Taps in the page and in the frames its messages hold. Swiping with a finger makes no click.
+    hear(doc) {
+        let from = null;
+        doc.addEventListener('click', event => { if (event.isTrusted) this.leave(20_000); }, true);
+        doc.addEventListener('touchstart', event => { from = event.isTrusted && event.touches.length === 1 ? event.touches[0] : null; }, { capture: true, passive: true });
+        doc.addEventListener('touchend', event => {
+            const to = event.changedTouches[0];
+            if (from && to && event.isTrusted && Math.abs(to.clientX - from.clientX) > 30 && Math.abs(to.clientX - from.clientX) > Math.abs(to.clientY - from.clientY)) this.leave(20_000);
+            from = null;
+        }, { capture: true, passive: true });
+    }
     guard(W) {
+        this.layers = { local: new Map(), session: new Map() };
         const rules = {
             origin: location.origin,
             answer: (path) => {
                 const value = this.given?.[path];
                 if (value === undefined) return undefined;
+                // Right for the start only: later on these are asked for anew.
+                if (path === '/api/secrets/read' || path === '/api/extensions/discover') delete this.given[path];
                 return typeof value === 'function' ? value() : Promise.resolve(value).then(copy);
             },
             watches: path => path === '/api/chats/get' || path === '/api/characters/get',
             served: (path, init, text) => this.served(W, path, init, text),
             // A run, what follows it at once (an automatic translation), or a tap in the frame (translate, swipe).
-            allowed: () => Boolean(this.running) || Date.now() < Math.max(this.ended + 1_500, this.tap.until),
+            allowed: () => Boolean(this.running) || Date.now() < this.tap.until,
             // A tap that sends several requests in turn (a long translation) keeps its leave while they follow each other.
             spent: () => { if (!this.running && Date.now() < this.tap.from + 300_000) this.tap.until = Math.max(this.tap.until, Date.now() + 6_000); },
+            // An answer that streams for longer than the leave lasts: what follows it still belongs to the tap.
+            paying: () => {
+                if (this.running || this.holding) return;
+                const { from } = this.tap;
+                this.holding = setInterval(() => {
+                    if (this.alive && (this.core?.is_send_press || this.core?.isGenerating?.()) && Date.now() < from + 300_000) this.tap.until = Math.max(this.tap.until, Date.now() + 6_000);
+                    else { clearInterval(this.holding); this.holding = null; }
+                }, 1_000);
+            },
             inflight: step => { this.reads += step; },
             saving: path => { if (path === '/api/chats/save') this.collect(); },
         };
         guardWindow(W, rules);
-        guardStorage(W, SHARED_STORAGE);
-        W.document.addEventListener('click', event => { if (event.isTrusted) this.tap = { from: Date.now(), until: Date.now() + 20_000 }; }, true);
+        guardStorage(W, SHARED_STORAGE, this.layers);
         // A reload inside the frame would come back without the guard, so the frame goes instead.
         W.addEventListener('pagehide', () => { if (this.window === W) { this.drop(); this.set('error', 'QR 공간이 새로고침되었습니다.'); } });
-        const inside = node => { if (node.nodeName === 'IFRAME') this.guardInner(node, rules); };
+        this.watchPage(W, rules);
+    }
+    watchPage(W, rules) {
+        const doc = W.document, inside = node => { if (node.nodeName === 'IFRAME') this.guardInner(node, rules); };
+        this.hear(doc);
+        doc.querySelectorAll('iframe').forEach(inside);
         new W.MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) { inside(node); node.querySelectorAll?.('iframe').forEach(inside); } })
-            .observe(W.document, { childList: true, subtree: true });
+            .observe(doc, { childList: true, subtree: true });
     }
     // Scripts in message frames have a fetch of their own.
     guardInner(frame, rules) {
-        let last = null, tries = 0;
+        let page = null, tries = 0;
         const apply = () => {
             try {
                 const W = frame.contentWindow;
-                if (W && W !== last && W.document) { last = W; if (!W.__sideleafGuard) { W.__sideleafGuard = true; guardWindow(W, rules); } }
-                else if (W && !W.__sideleafGuard) { W.__sideleafGuard = true; guardWindow(W, rules); }
+                if (!W?.document) return;
+                if (!W.__sideleafGuard) { W.__sideleafGuard = true; guardWindow(W, rules); guardStorage(W, SHARED_STORAGE, this.layers); }
+                if (W.document !== page) { page = W.document; this.watchPage(W, rules); }
             } catch { /* another origin: it cannot reach this server's data */ }
         };
         apply(); frame.addEventListener('load', apply);
@@ -187,8 +243,9 @@ export class QrSpace {
             if (this.target && value?.avatar === this.target.avatar) value.chat = this.target.chat;
             return value;
         }
-        if (!this.target || asked.avatar_url !== this.target.avatar || String(asked.file_name) !== this.target.chat || !Array.isArray(value)) return value;
+        if (!this.target || asked.avatar_url !== this.target.avatar || String(asked.file_name) !== this.target.chat) return value;
         this.raw = text;
+        if (!Array.isArray(value)) return value;
         for (const message of value.slice(1)) this.old.add(message);
         if (value.length) value.push(...W.JSON.parse(JSON.stringify(this.mine)));
         return value;
@@ -206,12 +263,18 @@ export class QrSpace {
         if (index < 0) index = list.push(copy(fresh)) - 1; else Object.assign(list[index], copy(fresh));
         this.card = JSON.stringify(fresh);
         list[index].chat = target.chat;
-        if (String(this.inner.characterId) === String(index)) await this.inner.reloadCurrentChat();
-        else await this.inner.selectCharacterById(index, { switchMenu: false });
-        if (this.inner.chatId !== target.chat || String(this.inner.characterId) !== String(index)) throw new Error('채팅을 열지 못했습니다.');
+        await this.inside(String(this.inner.characterId) === String(index) ? this.inner.reloadCurrentChat() : this.inner.selectCharacterById(index, { switchMenu: false }));
+        // A failed read leaves only the greeting: a run there would be sent without the chat.
+        if (this.raw === null) throw new Error('채팅을 읽지 못했습니다.');
+        if (!this.there()) throw new Error('채팅을 열지 못했습니다.');
         await this.adopt();
         this.set('ready'); this.mark();
         this.settling = this.settle();
+    }
+    // Whether the frame still has the chat it was opened for: something in it may have gone elsewhere.
+    there() {
+        const inner = this.inner;
+        return Boolean(this.target) && inner.chatId === this.target.chat && inner.characters[inner.characterId]?.avatar === this.target.avatar;
     }
     // Right after a chat was read: everything but the results made here belongs to the chat. A chat without a
     // file has only its greeting, and its results are put back behind it.
@@ -220,11 +283,16 @@ export class QrSpace {
         for (const message of chat) if (!ours(message)) this.old.add(message);
         if (!this.mine.length || chat.some(ours)) return;
         chat.push(...this.window.JSON.parse(JSON.stringify(this.mine)));
-        await this.inner.printMessages();
+        await this.inside(this.inner.printMessages());
     }
     async reload() {
-        this.collect(); this.reloading = true; this.settled = false;
-        try { await this.inner.reloadCurrentChat(); await this.adopt(); } finally { this.reloading = false; }
+        this.collect(); this.reloading = true; this.settled = false; this.raw = null;
+        try {
+            await this.inside(this.inner.reloadCurrentChat());
+            if (this.raw === null) throw new Error('채팅을 읽지 못했습니다.');
+            await this.adopt();
+        } catch (error) { if (this.state !== 'error') this.fail(error); throw error; }
+        this.reloading = false;
         this.mark(); this.settling = this.settle();
     }
     // Extensions add their part of the prompt a few seconds after a chat opens (long-term memory, shared
@@ -244,10 +312,12 @@ export class QrSpace {
     collect() {
         if (this.state !== 'ready' || this.reloading || !this.target || !this.window?.SillyTavern) return;
         let chat;
-        try { if (this.inner.chatId !== this.target.chat) return; chat = this.inner.chat; } catch { return; }
+        try { if (!this.there()) return; chat = this.inner.chat; } catch { return; }
+        const key = targetKey(this.target);
+        // Between two reads the chat is empty, or only has a new greeting: nothing was deleted.
+        if (this.results.has(key) && !chat.some(message => this.old.has(message))) return;
         const found = chat.filter(message => message && !this.old.has(message));
         for (const message of found) { message.extra ??= {}; message.extra.sideleafSpace = true; }
-        const key = targetKey(this.target);
         this.results.delete(key);
         if (found.length) this.results.set(key, JSON.parse(JSON.stringify(found)));
         this.store();
@@ -260,8 +330,9 @@ export class QrSpace {
         }
     }
     async clear() {
-        if (this.running) return;
+        if (this.running || this.waiting) return;
         await this.queue(async () => {
+            await this.idle();
             const chat = this.inner.chat;
             for (let i = chat.length - 1; i >= 0; i--) if (!this.old.has(chat[i])) chat.splice(i, 1);
             await this.reload(); this.changed();
@@ -273,7 +344,7 @@ export class QrSpace {
     stale() { return this.synced.api !== this.context().mainApi; }
     note() {
         const ctx = this.context();
-        this.synced = { api: ctx.mainApi, oai: JSON.stringify(ctx.chatCompletionSettings), power: JSON.stringify(ctx.powerUserSettings), ext: {}, world: null, avatar: this.mainPersonas?.user_avatar, books: new Set() };
+        this.synced = { api: ctx.mainApi, oai: JSON.stringify(ctx.chatCompletionSettings), text: JSON.stringify(ctx.textCompletionSettings), power: JSON.stringify(ctx.powerUserSettings), ext: {}, world: null, avatar: this.mainPersonas?.user_avatar, books: new Set() };
         for (const [key, value] of Object.entries(ctx.extensionSettings)) this.synced.ext[key] = this.text(value);
         this.bookWatch ??= (() => {
             const heard = name => { if (typeof name === 'string') this.synced.books?.add(name); };
@@ -289,6 +360,8 @@ export class QrSpace {
         let again = false;
         const oai = JSON.stringify(ctx.chatCompletionSettings);
         if (oai !== was.oai) { follow(inner.chatCompletionSettings, JSON.parse(oai)); was.oai = oai; }
+        const text = JSON.stringify(ctx.textCompletionSettings);
+        if (text && text !== was.text) { follow(inner.textCompletionSettings, JSON.parse(text)); was.text = text; }
         const power = JSON.stringify(ctx.powerUserSettings);
         if (power !== was.power) {
             const next = { ...JSON.parse(power), auto_load_chat: false }, own = inner.powerUserSettings;
@@ -329,7 +402,7 @@ export class QrSpace {
         }
         const response = await fetch('/api/chats/get', { method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ch_name: name, file_name: chat, avatar_url: avatar }) });
         const text = response.ok ? await response.text() : null;
-        if (text !== null && this.raw !== null && text !== this.raw) again = true;
+        if (text !== null && text !== this.raw) again = true;
         if (again) await this.reload();
     }
 
@@ -341,23 +414,42 @@ export class QrSpace {
         try {
             await this.open(target);
             await this.queue(async () => {
+                await this.idle();
                 if (!this.showing(target)) throw new Error('채팅이 바뀌었습니다. 다시 눌러주세요.');
+                if (!this.there()) await this.show(target).catch(error => { if (this.state !== 'error') this.fail(error); throw error; });
                 await this.refresh(); await this.settling;
+                const absent = this.follow(quick.set.constructor.list ?? [quick.set]);
                 const set = this.qr.QuickReplySet.list.find(entry => entry.name === quick.set.name);
-                let mine = set?.qrList.find(entry => entry.id === quick.qr.id) ?? set?.qrList.find(entry => entry.label === quick.qr.label);
-                // Made after the frame opened: a new frame has it.
-                if (!mine) { missing = true; this.drop(); this.set('off'); return; }
-                // Edited on the main page since: the same text runs here.
-                if (mine.message !== quick.qr.message) mine.message = quick.qr.message;
-                set.disableSend = quick.set.disableSend;
+                const mine = set?.qrList.find(entry => entry.id === quick.qr.id) ?? set?.qrList.find(entry => entry.label === quick.qr.label);
+                // Made after the frame opened: a new frame has it. Once per change, in case it does not.
+                const more = absent && absent !== this.absent; this.absent = absent;
+                if (!mine || more && !once) { missing = true; this.drop(); this.set('off'); return; }
                 this.running = quick.label; this.waiting = null; this.source.start(quick.label); this.changed();
-                try { await mine.execute(); await this.idle(); }
-                finally { this.running = null; this.ended = Date.now(); this.source.end(); if (this.alive) { this.collect(); this.mark(); } this.changed(); }
+                try { await this.inside(mine.execute()); await this.idle(); }
+                // What follows at once, such as an automatic translation, still belongs to the run.
+                finally { this.running = null; this.leave(6_000); if (this.alive) this.source.end(); if (this.alive) { this.collect(); this.mark(); } this.changed(); }
             });
         } finally { this.waiting = null; this.changed(); }
         if (!missing) return;
         if (once) throw new Error('QR을 찾지 못했습니다.');
         return this.run(target, quick, true);
+    }
+    // Quick replies edited on the main page since the frame opened: the same texts run here, also in those a
+    // quick reply calls. Returns which are missing here.
+    follow(sets) {
+        const absent = [];
+        for (const from of sets) {
+            const to = this.qr.QuickReplySet.list.find(entry => entry.name === from.name);
+            if (!to) { absent.push(from.name); continue; }
+            if (to.disableSend !== from.disableSend) to.disableSend = from.disableSend;
+            for (const qr of from.qrList) {
+                const mine = to.qrList.find(entry => entry.id === qr.id);
+                if (!mine) { absent.push(`${from.name}/${qr.id}`); continue; }
+                if (mine.message !== qr.message) mine.message = qr.message;
+                if (mine.label !== qr.label) mine.label = qr.label;
+            }
+        }
+        return absent.join();
     }
     // Plain-text quick replies only press send; the answer is still being written when they return.
     async idle() {
@@ -394,6 +486,8 @@ export class QrSpace {
     }
     watch() {
         const { eventSource, eventTypes } = this.inner, later = () => { this.collect(); this.mark(); this.changed(); };
+        // Read again by something in the frame: its messages are new objects.
+        eventSource.on(eventTypes.CHAT_CHANGED, async () => { if (this.state === 'ready' && !this.reloading && this.there()) { await this.adopt(); later(); } });
         for (const name of ['MESSAGE_DELETED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED']) {
             if (eventTypes[name]) eventSource.on(eventTypes[name], () => setTimeout(later, 0));
         }
@@ -422,14 +516,22 @@ export class QrSpace {
         const node = star.closest('.mes'), message = this.inner.chat[Number(node?.getAttribute('mesid'))];
         if (!message || this.starring) return;
         this.starring = true;
+        // The chat may be read again meanwhile; the token finds the message in its new shape.
+        const token = `${Date.now()}-${Math.random()}`;
+        const settle = change => {
+            for (const one of new Set([message, ...[...this.results.values()].flat(), ...(this.alive && this.state === 'ready' ? this.inner.chat : [])])) {
+                if (one?.extra?.sideleafStar !== token) continue;
+                delete one.extra.sideleafStar; change?.(one.extra);
+            }
+            this.store(); this.collect(); this.mark();
+        };
         try {
             const plain = JSON.parse(JSON.stringify(message)), had = plain.extra?.sideleafKept ?? '';
             if (plain.extra) { delete plain.extra.sideleafKept; delete plain.extra.sideleafSpace; }
+            (message.extra ??= {}).sideleafStar = token; this.collect();
             const kept = await this.star(this.target, plain, had, node.querySelector('.mes_text'));
-            message.extra ??= {};
-            if (kept) message.extra.sideleafKept = kept; else delete message.extra.sideleafKept;
-            this.collect(); this.mark();
-        } finally { this.starring = false; }
+            settle(extra => { if (kept) extra.sideleafKept = kept; else delete extra.sideleafKept; });
+        } catch { settle(); /* the reason is on screen */ } finally { this.starring = false; }
     }
     // An item taken out of 별지 elsewhere: its message here can be kept again.
     released(ids) {
@@ -444,6 +546,7 @@ export class QrSpace {
     drop() {
         try { this.collect(); } catch { /* its page is already gone */ }
         this.epoch++;
+        this.cut?.(new Error('QR 공간이 닫혔습니다.')); this.cut = null;
         const frame = this.frame; this.frame = null; this.state = 'off';
         this.running = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
         frame?.remove();
