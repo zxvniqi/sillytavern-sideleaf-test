@@ -4,7 +4,7 @@ export const PAGE_SIZE = 10;
 // Picking messages out of a chat wants more on one page than reading the archive does.
 export const PICK_PAGE_SIZE = 30;
 // Fields the screen adds to an item while showing it; they are never stored or exported.
-const VIEW_FIELDS = ['key', 'index', 'otherChat'];
+const VIEW_FIELDS = ['key', 'index', 'otherChat', 'kept', 'chat'];
 const stored = item => { const copy = structuredClone(item); for (const name of VIEW_FIELDS) delete copy[name]; return copy; };
 
 export function readDrawer(metadata) {

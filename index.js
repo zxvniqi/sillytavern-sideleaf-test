@@ -3,6 +3,8 @@ import { icon } from './icons.js';
 import { installQrSource } from './qr-source.js';
 import { readableText, fullDetailsText } from './reading-text.js';
 import { ArchiveFiles, portableChat } from './archive-files.js';
+import { KeptResults } from './kept.js';
+import { QrSpace, targetKey } from './space.js';
 
 const context = () => SillyTavern.getContext();
 // Older SillyTavern builds may not export isGenerating; a failed static import would stop the whole
@@ -59,6 +61,7 @@ function clearArchiveCache() {
     loadEpoch++; loaded = null; loading = null; loadError = null; files.clear();
 }
 function currentDrawer(ctx = context()) {
+    if (target) return { version: 1, revision: `other:${targetKey(target)}`, items: [] };
     if (ctx.chatMetadata?.[KEY]?.version !== 2) return readDrawer(ctx.chatMetadata);
     if (loaded?.key === storageKey(ctx)) return loaded.drawer;
     throw new Error('보관함을 불러오는 중입니다.');
@@ -148,9 +151,80 @@ function shownItems() {
 let others = null; // { key, status: 'loading'|'ready'|'error', items, error }
 const characterScope = (ctx = context()) => settings().scope === 'character' && ctx.groupId == null && Boolean(ctx.characters?.[ctx.characterId]?.avatar);
 const otherChat = item => Boolean(item?.otherChat);
+// Another bot (or another chat of this one) chosen at the top: { avatar, name, chat }. null: the open chat.
+let target = null;
+const currentBot = (ctx = context()) => { const own = ctx.groupId == null ? ctx.characters?.[ctx.characterId] : null; return own?.avatar && ctx.chatId ? { avatar: own.avatar, name: own.name, chat: String(ctx.chatId) } : null; };
+const shownBot = (ctx = context()) => target ?? currentBot(ctx);
+// Which list of other chats belongs on screen, and whether one does.
+const othersKey = (ctx = context()) => target ? `bot:${target.avatar}` : chatIdentity(ctx);
+const manyChats = (ctx = context()) => Boolean(target) || characterScope(ctx);
+
+// Results kept from the QR space (one file per bot), read when a bot is shown.
+const keptResults = new KeptResults({ headers: () => context().getRequestHeaders() });
+const KEPT = 'qr\u0000';
+let kept = null; // { avatar, status: 'loading'|'ready'|'error', items }
+function loadKept(bot) {
+    const mine = kept = { avatar: bot.avatar, status: 'loading', items: [] };
+    keptResults.load(bot.avatar).then(items => { mine.status = 'ready'; mine.items = items; }, error => { mine.status = 'error'; console.warn('[Sideleaf]', error); })
+        .then(() => { if (kept !== mine) return; rememberCount(); if (view === 'archive') render(); });
+}
+function keptItems(ctx = context()) {
+    const bot = shownBot(ctx);
+    if (!bot || kept?.avatar !== bot.avatar) return [];
+    return kept.items.filter(item => manyChats(ctx) || item.chat === bot.chat)
+        .map(item => ({ ...item, key: KEPT + item.id, index: undefined, kept: true, ...(target || item.chat !== bot.chat ? { otherChat: item.chat } : {}) }));
+}
+// Star in the QR space: kept in the archive of the bot whose chat the space has open.
+async function keepResult(bot, message, had, body) {
+    try {
+        let made = '';
+        const items = await keptResults.change(bot.avatar, before => {
+            if (had && before.some(item => item.id === had)) return before.filter(item => item.id !== had);
+            const item = { id: made = id(), archivedAt: Date.now(), chat: bot.chat, message, title: message.extra?.sideleafSource ? sourceTitle(message.extra.sideleafSource) : '' };
+            const text = body ? readableText(body) : '';
+            if (text && !message.extra?.display_text && text !== String(message.mes).trim()) Object.assign(item, { screenText: text, screenTextComplete: true });
+            return [...before, item];
+        });
+        if (kept?.avatar === bot.avatar) Object.assign(kept, { status: 'ready', items });
+        rememberCount();
+        if (view === 'qr') paintTabs();
+        return made;
+    } catch (error) { note(error.message, true); throw error; }
+}
+async function commitKept(kind, edit) {
+    if (busy || pending) return;
+    const bot = shownBot(), strip = key => String(key).slice(KEPT.length), many = edit.ids?.map(strip);
+    busy = true; lockForm(true);
+    try {
+        const items = await keptResults.change(bot.avatar, before => makePlan(kind, [], { items: before }, kind === 'delete' ? { ids: many } : { ...edit, id: strip(edit.id) }).drawer.items);
+        if (kept?.avatar === bot.avatar) kept.items = items;
+        if (kind === 'delete') space?.released(many);
+        if (kind === 'swipe') searchTurned.delete(edit.id), swipeChoice.set(edit.id, Math.min(edit.swipe, swipeCount(items.find(item => item.id === strip(edit.id))) - 1));
+        busy = false; editing = null; rememberCount();
+        const back = readerReturn && keptItems().find(item => item.key === readerReturn);
+        readerReturn = null;
+        if (back) showReader(back); else render();
+        note(SAVED_NOTES[kind]);
+    } catch (error) {
+        busy = false; lockForm(false); if (!editing && !reader) render(); note(error.message, true); console.error('[Sideleaf]', error);
+    }
+}
+// How many each bot keeps, as last seen; shown in the list of bots.
+const COUNTS_KEY = 'sideleaf.counts';
+function keptCounts() { try { return JSON.parse(context().accountStorage?.getItem(COUNTS_KEY) || '{}') || {}; } catch { return {}; } }
+function setCounts(found) {
+    const counts = keptCounts(), next = { ...counts };
+    for (const [avatar, count] of Object.entries(found)) { if (count) next[avatar] = count; else delete next[avatar]; }
+    if (JSON.stringify(next) !== JSON.stringify(counts)) context().accountStorage?.setItem(COUNTS_KEY, JSON.stringify(next));
+}
+function rememberCount() {
+    const ctx = context(), bot = shownBot(ctx);
+    if (!bot || !manyChats(ctx) || others?.key !== othersKey(ctx) || others.status !== 'ready' || kept?.avatar !== bot.avatar || kept.status !== 'ready') return;
+    setCounts({ [bot.avatar]: others.items.length + kept.items.length + (target ? 0 : storedCount(ctx)) });
+}
 // Chat file names start with the character's name; chips show the rest.
 function chatLabel(name, ctx = context()) {
-    const prefix = `${ctx.characters?.[ctx.characterId]?.name ?? ''} - `;
+    const prefix = `${shownBot(ctx)?.name ?? ''} - `;
     return name.startsWith(prefix) && name.length > prefix.length ? name.slice(prefix.length) : name;
 }
 // Chips and tags show the first five characters; the full name is on hover and in the move prompt.
@@ -159,7 +233,7 @@ function shortChatLabel(name) {
     return chars.length > 5 ? `${chars.slice(0, 5).join('')}…` : chars.join('');
 }
 async function loadOtherChats(ctx) {
-    const key = chatIdentity(ctx), character = ctx.characters[ctx.characterId];
+    const key = othersKey(ctx), here = !target, character = shownBot(ctx);
     others = { key, status: 'loading', items: [] };
     try {
         // Newer builds return each chat's metadata with the list; older ones need the chat file itself.
@@ -167,7 +241,7 @@ async function loadOtherChats(ctx) {
         if (!response.ok) throw new Error('다른 채팅 목록을 읽지 못했습니다.');
         const names = Object.values(await response.json() || {})
             .map(entry => ({ name: String(entry?.file_name ?? '').replace(/\.jsonl$/, ''), metadata: entry?.chat_metadata }))
-            .filter(entry => entry.name && entry.name !== ctx.chatId);
+            .filter(entry => entry.name && !(here && entry.name === ctx.chatId));
         const reader = new ArchiveFiles({ headers: () => ctx.getRequestHeaders(), uuid: id });
         const items = [], queue = [...names];
         const worker = async () => {
@@ -188,22 +262,29 @@ async function loadOtherChats(ctx) {
         await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
         if (others?.key !== key) return;
         others = { key, status: 'ready', items };
-        rememberCharacterCount(ctx, items.length);
+        if (here) rememberCharacterCount(ctx, items.length);
+        rememberCount();
     } catch (error) {
         if (others?.key === key) others = { key, status: 'error', items: [], error };
     }
     updateWandIcon();
-    render();
+    if (view === 'archive') render();
 }
 // The list as the archive tab shows it: this chat's items, and in the character view the other chats' too.
 function scopedItems() {
-    const own = shownItems();
-    if (!characterScope() || editMode || chatView === 'this') return own;
-    const rest = others?.status === 'ready' ? others.items : [];
+    const mine = shownItems(), extra = keptItems();
+    if (editMode) return mine;
+    // This chat's own items and QR results; folders hold only the former.
+    const own = [...mine, ...(folderView === 'all' ? extra.filter(item => !otherChat(item)) : [])];
+    if (chatView === 'this' && !target) return byTime(own);
+    const rest = [...(manyChats() && others?.status === 'ready' && others.key === othersKey() ? others.items : []), ...extra.filter(otherChat)];
     if (chatView !== 'all') return rest.filter(item => item.otherChat === chatView);
-    if (sortMode === 'manual') return [...own, ...rest];
+    return byTime([...own, ...rest]);
+}
+function byTime(items) {
+    if (sortMode === 'manual') return items;
     const sign = sortMode === 'asc' ? 1 : -1;
-    return [...own, ...rest].map((item, i) => ({ item, i })).sort((a, b) => sign * (a.item.archivedAt - b.item.archivedAt) || a.i - b.i).map(x => x.item);
+    return items.map((item, i) => ({ item, i })).sort((a, b) => sign * (a.item.archivedAt - b.item.archivedAt) || a.i - b.i).map(x => x.item);
 }
 // scope: 'all' (title, name and body), 'title' (the title as shown, so untitled items match their opening) or 'body'.
 let searchScope = 'all';
@@ -331,6 +412,8 @@ function makePlan(kind, chat, drawer, edit) {
 
 async function commit(kind, edit = null) {
     if (busy || pending) return;
+    if (String(edit?.id ?? edit?.ids?.[0] ?? '').startsWith(KEPT)) return commitKept(kind, edit);
+    if (target) return;
     try {
         const ctx = assertReady();
         if (kind !== 'migrate' && !edit && !selected.size) return;
@@ -431,7 +514,7 @@ async function finishSave() {
     } finally {
         busy = false;
         if (!['edit', 'order', 'folder', 'swipe'].includes(operation.kind)) page = 0;
-        view = 'archive';
+        if (view !== 'qr') view = 'archive';
         if (operation.kind === 'order') { sortMode = 'manual'; context().accountStorage?.setItem('sideleaf.sort', sortMode); }
         const target = readerReturn && archiveItems().find(x => x.key === readerReturn);
         readerReturn = null;
@@ -447,7 +530,10 @@ function close(discardEdit = false) {
     if (editing && !discardEdit) { note('편집을 저장하거나 취소한 뒤 닫아주세요.', true); return; }
     clearTimeout(searchTimer);
     themeWatch?.stop(); stopWatching();
-    dialog?.close(); dialog?.remove(); dialog = null;
+    dialog?.close();
+    // A QR space goes on working with 별지 closed: a frame taken out of the page would start over.
+    if (space?.alive || space?.state === 'opening') { show(); dialog.classList.remove('cd-reading'); dialog.classList.add('cd-asleep'); dialog.inert = true; shell = dialog; } else { dialog?.remove(); shell = null; }
+    dialog = null; target = null; kept = null; counting = null; botSearch = '';
     if (mirror) mirror.style.disabled = true;
     clearArchiveCache();
     snapshot = []; selected.clear(); search = ''; editing = null; selectionUi = null;
@@ -467,6 +553,7 @@ function onCancel(event) {
     if (jump) { jump.remove(); dialog.querySelector('.cd-shade')?.remove(); return; }
     if (reader && !busy) { exitReader(); return; }
     if (editing === 'settings') { editing = null; render(); return; }
+    if (view === 'bots') { view = botsFrom; render(); return; }
     close();
 }
 
@@ -482,14 +569,19 @@ function open() {
     sortMode = context().accountStorage?.getItem('sideleaf.sort') || sortMode;
     searchScope = context().accountStorage?.getItem('sideleaf.searchScope') || 'all';
     const appearance = chatAppearance(), styles = measureChatStyles();
-    dialog = el('dialog');
-    dialog.id = 'sideleaf-dialog';
-    dialog.setAttribute('aria-label', '별지');
-    dialog.addEventListener('cancel', onCancel);
+    dialog = shell ?? el('dialog');
+    if (shell) { shell.classList.remove('cd-asleep'); shell.inert = false; space?.paint(); }
+    else {
+        dialog.id = 'sideleaf-dialog';
+        dialog.setAttribute('aria-label', '별지');
+        dialog.addEventListener('cancel', onCancel);
+    }
     for (const [name, value] of Object.entries(appearance)) dialog.style.setProperty(name, value);
     applyChatStyles(styles);
-    document.body.append(dialog);
+    if (!shell) document.body.append(dialog);
     render(); dialog.showModal();
+    // Whoever left off in the QR tab finds the space ready, or on its way.
+    if (context().accountStorage?.getItem('sideleaf.qr') === '1' && currentBot()) spaceFor().open(currentBot());
     watchTheme();
 }
 
@@ -520,17 +612,21 @@ function watchTheme() {
 
 function header(ctx, drawer, locked) {
     const bar = el('header', 'cd-header');
-    const brand = el('div', 'cd-brand'); brand.append(icon('star'));
-    const names = el('div', 'cd-brand-text');
-    const chatName = el('span', 'cd-subtitle', ctx.chatId ? String(ctx.chatId) : '저장된 채팅을 먼저 열어주세요.'); chatName.title = chatName.textContent;
-    names.append(el('h2', '', '별지'), chatName); brand.append(names);
+    const brand = el('div', 'cd-brand'), bot = shownBot(ctx);
+    const pick = button('', () => { if (view !== 'bots') botsFrom = view === 'select' ? 'archive' : view; view = 'bots'; openBot = bot?.avatar ?? null; editMode = false; selected.clear(); render(); }, 'cd-labelled cd-bot-pick');
+    const names = el('span', 'cd-brand-text'), chatName = bot ? chatLabel(bot.chat, ctx) : ctx.chatId ? String(ctx.chatId) : '';
+    names.append(el('strong', '', bot?.name ?? (ctx.groupId != null ? ctx.groups?.find(group => group.id == ctx.groupId)?.name : '') ?? '별지'));
+    if (chatName) names.append(el('span', 'cd-subtitle', chatName));
+    pick.title = [bot?.name, bot?.chat].filter(Boolean).join('\n') || '봇 고르기'; pick.setAttribute('aria-label', `봇 고르기: ${bot?.name ?? ''} ${chatName}`.trim());
+    pick.append(bot ? avatarOf(bot) : icon('star'), names, icon('down')); pick.disabled = locked; brand.append(pick);
     const actions = el('div', 'cd-actions');
+    if (target) { const home = iconButton('home', '지금 채팅으로', () => choose(null)); home.disabled = locked; actions.append(home); }
     if (drawer && view === 'archive' && drawer.items.length) {
         const toggle = iconButton(editMode ? 'check' : 'edit', editMode ? '편집 끝내기' : '여러 개 골라 복원·삭제·폴더 이동·순서 변경', () => { editMode = !editMode; selected.clear(); render(); }, editMode ? '완료' : '편집');
         toggle.classList.toggle('cd-primary', editMode); toggle.disabled = locked; toggle.setAttribute('aria-pressed', String(editMode));
         actions.append(toggle);
     }
-    if (drawer) {
+    if (drawer && !target) {
         const gear = iconButton('settings', '설정 · 백업', settingsScreen); gear.disabled = locked;
         actions.append(gear);
     }
@@ -546,34 +642,34 @@ function render() {
     const ctx = context();
     const generating = isGenerating();
     const locked = isLocked();
+    if (view === 'bots') { renderBots(); return; }
+    const bot = shownBot(ctx);
+    if (bot && kept?.avatar !== bot.avatar) loadKept(bot);
     let drawer;
     try { drawer = currentDrawer(ctx); } catch (error) {
         const box = el('div', 'cd-loading');
+        if (view === 'qr') { renderSpace(ctx); return; }
         if (ctx.chatMetadata?.[KEY]?.version === 2) {
             if (!loadError) box.append(el('span', 'cd-spinner'));
             box.append(el('p', '', loadError?.message || '보관함을 불러오는 중…'));
             if (loadError) box.append(button('다시 불러오기', () => { loadError = null; render(); }, 'cd-primary'));
             if (!loading && !loadError) ensureArchive(ctx).then(() => render(), () => render());
         } else box.append(el('p', '', error.message));
-        dialog.replaceChildren(header(ctx, null, false), box);
+        show(header(ctx, null, false), box);
         return;
     }
+    if (view === 'qr') { renderSpace(ctx); return; }
     if (view === 'archive' && !drawer.items.length) editMode = false;
     const selecting = view === 'select' || editMode;
 
     const controls = el('div', 'cd-controls');
     const tabs = el('nav', 'cd-tabs'); tabs.setAttribute('aria-label', '별지 보기');
-    const scoped = characterScope(ctx);
-    if (scoped && view === 'archive' && others?.key !== chatIdentity(ctx)) loadOtherChats(ctx);
-    const otherItems = scoped && others?.status === 'ready' ? others.items : [];
-    const total = drawer.items.length + otherItems.length;
-    for (const [key, label, count] of [['archive', '보관함', total], ['select', '메시지 보관하기', null]]) {
-        const tab = button(label, () => { if (view === key) return; view = key; page = 0; search = ''; turnToMatches(); editMode = false; selected.clear(); expanded.clear(); render(); }, 'cd-tab');
-        tab.prepend(icon(key === 'archive' ? 'star' : 'all'));
-        if (count !== null) tab.append(el('span', 'cd-count', String(count)));
-        tab.setAttribute('aria-pressed', String(view === key)); tab.disabled = locked;
-        tabs.append(tab);
-    }
+    const scoped = manyChats(ctx);
+    if (scoped && view === 'archive' && others?.key !== othersKey(ctx)) loadOtherChats(ctx);
+    const results = keptItems(ctx), here = results.filter(item => !otherChat(item));
+    const otherItems = [...(scoped && others?.status === 'ready' && others.key === othersKey(ctx) ? others.items : []), ...results.filter(otherChat)];
+    const total = drawer.items.length + here.length + otherItems.length;
+    fillTabs(tabs, ctx, total, locked);
     const toolbar = el('div', 'cd-toolbar');
     const field = el('label', 'cd-search-field'); field.append(icon('search'));
     const input = el('input', 'cd-search'); input.type = 'search'; input.value = search; input.disabled = locked;
@@ -608,10 +704,10 @@ function render() {
     }
     controls.append(tabs, toolbar);
     if (chatChips) {
-        if (otherItems.length) controls.append(chatBar(drawer, otherItems, locked));
-        if (others?.status === 'loading') controls.append(el('p', 'cd-hint', '이 캐릭터의 다른 채팅에서 별지를 찾는 중…'));
+        if (otherItems.length) controls.append(chatBar(drawer.items.length + here.length, otherItems, locked));
+        if (others?.status === 'loading') controls.append(el('p', 'cd-hint', target ? '별지를 불러오는 중…' : '이 캐릭터의 다른 채팅에서 별지를 찾는 중…'));
         if (others?.status === 'error') {
-            const retry = el('p', 'cd-hint cd-retry', '다른 채팅의 별지를 불러오지 못했습니다. ');
+            const retry = el('p', 'cd-hint cd-retry', target ? '별지를 불러오지 못했습니다. ' : '다른 채팅의 별지를 불러오지 못했습니다. ');
             retry.append(button('다시 시도', () => { others = null; render(); }));
             controls.append(retry);
         }
@@ -628,7 +724,7 @@ function render() {
     let none = null;
     if (selecting) {
         const bulk = el('div', 'cd-bulkbar');
-        const all = iconButton('all', '검색 결과의 모든 페이지를 선택', () => { filtered.forEach(item => { if (!otherChat(item)) selected.add(item.key); }); render(); }, query ? `찾은 ${filtered.length}개 모두 선택` : '모두 선택');
+        const all = iconButton('all', '검색 결과의 모든 페이지를 선택', () => { filtered.forEach(item => { if (!otherChat(item) && !item.kept) selected.add(item.key); }); render(); }, query ? `찾은 ${filtered.length}개 모두 선택` : '모두 선택');
         all.disabled = locked || !filtered.length;
         none = iconButton('clear', '선택 해제', () => { selected.clear(); render(); }, '선택 해제');
         bulk.append(all, none);
@@ -649,6 +745,7 @@ function render() {
     if (!filtered.length) {
         const empty = el('div', 'cd-empty'); empty.append(icon(query ? 'search' : 'star'));
         if (query) empty.append(el('p', '', '검색 결과가 없습니다.'));
+        else if (target) empty.append(el('strong', '', others?.status === 'loading' ? '' : '보관한 메시지가 없어요'));
         else if (view === 'archive') {
             empty.append(el('strong', '', '아직 보관한 메시지가 없어요'), el('p', '', '메시지 메뉴의 별 아이콘이나 아래 버튼으로 필요한 메시지만 옮겨두세요.'));
             const go = button('메시지 보관하기', () => { view = 'select'; page = 0; render(); }, 'cd-primary'); go.disabled = locked; empty.append(go);
@@ -713,13 +810,13 @@ function render() {
         parts.push(footer);
     }
     parts.push(status);
-    dialog.replaceChildren(...parts);
+    show(...parts);
     updateSelection();
 }
 
 const GENERATING_NOTE = '응답 생성 중에는 보관·복원을 잠시 멈춥니다.';
 function refreshGenerationState() {
-    if (!dialog || editing || reader || busy || pending) return;
+    if (!dialog || editing || reader || busy || pending || view === 'qr' || view === 'bots') return;
     const generating = isGenerating();
     if (selectionUi) { selectionUi.generating = generating; updateSelection(); }
     dialog.querySelectorAll('.cd-migrate').forEach(node => { node.disabled = generating; });
@@ -1058,22 +1155,21 @@ function itemTools(item, versions, current, refresh, reading = false) {
     const locked = isLocked();
     if (versions.length > 1) tools.append(selectControl('layers', '읽을 본문 고르기', versions.map(v => [v.key, v.label]), current.key, value => { versionChoice.set(item.key, value); refresh(); }, 'cd-version'));
     tools.append(el('span', 'cd-spacer'));
+    const go = otherChat(item) ? iconButton('open', target ? '이 채팅 열기' : `「${chatLabel(item.otherChat)}」 채팅 열기`, () => openOtherChat(item.otherChat)) : null;
+    if (go) go.disabled = locked;
     if (!reading) tools.append(iconButton('book', '넓은 화면으로 읽기', () => showReader(item), '크게 읽기'));
     const copy = iconButton('copy', '지금 보이는 본문 복사', () => copyText(current.text));
     // Another chat's item is read here; changing it happens in its own chat.
-    if (otherChat(item)) {
-        const go = iconButton('open', `「${chatLabel(item.otherChat)}」 채팅 열기 (고치기·복원은 그 채팅에서)`, () => openOtherChat(item.otherChat));
-        go.disabled = locked; tools.append(copy, go);
-        return tools;
-    }
+    if (go && !item.kept) { tools.append(copy, go); return tools; }
     // One editor for title and body (the title field sits above the body).
     const body = iconButton('pencil', `제목·${current.label} 고치기`, () => editItem(item, current));
     const remove = iconButton('trash', '별지에서 삭제', () => removeItem(item));
     remove.classList.add('cd-danger');
     body.disabled = remove.disabled = locked;
     tools.append(copy, body);
+    if (go) tools.append(go);
     const drawer = currentDrawer();
-    if (drawer.folders?.length) {
+    if (drawer.folders?.length && !item.kept) {
         const folder = selectControl('folder', '폴더 옮기기', folderChoices(drawer), folderOf(drawer, item) || NO_FOLDER, value => {
             if (reader) readerReturn = item.key;
             commit('folder', {type:'move', ids:[item.key], folder:value === NO_FOLDER ? '' : value});
@@ -1086,12 +1182,17 @@ function itemTools(item, versions, current, refresh, reading = false) {
 
 async function openOtherChat(name) {
     if (isLocked()) return;
-    const text = `「${chatLabel(name)}」 채팅으로 이동하시겠습니까?`;
-    const ctx = context();
+    const ctx = context(), bot = shownBot(ctx);
+    const text = target ? `「${bot.name}」 ${chatLabel(name)} 채팅으로 이동하시겠습니까?` : `「${chatLabel(name)}」 채팅으로 이동하시겠습니까?`;
     const ok = typeof ctx.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined ? Boolean(await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM)) : globalThis.confirm(text);
     if (!ok) return;
     close(true);
-    try { await context().openCharacterChat(name); }
+    try {
+        const now = context(), index = now.characters.findIndex(character => character.avatar === bot.avatar);
+        if (index < 0) throw new Error('Bot not found');
+        if (now.groupId != null || String(now.characterId) !== String(index)) await now.selectCharacterById(index);
+        if (String(context().chatId) !== name) await context().openCharacterChat(name);
+    }
     catch (error) { globalThis.toastr?.error('채팅을 열지 못했습니다.', '별지'); console.error('[Sideleaf]', error); }
 }
 
@@ -1108,14 +1209,15 @@ function chipButton(text, count, iconName, active, locked, choose) {
     return node;
 }
 // Character view: one chip per chat that has an archive.
-function chatBar(drawer, otherItems, locked) {
+function chatBar(own, otherItems, locked) {
     const bar = el('div', 'cd-folders'); bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', '채팅');
     const chips = el('div', 'cd-chips');
     const chip = (key, text, count, iconName) => chipButton(text, count, iconName, chatView === key, locked, () => { chatView = key; });
     const counts = new Map();
     for (const item of otherItems) counts.set(item.otherChat, (counts.get(item.otherChat) || 0) + 1);
     if (chatView !== 'all' && chatView !== 'this' && !counts.has(chatView)) chatView = 'all';
-    chips.append(chip('all', '전체', drawer.items.length + otherItems.length), chip('this', '이 채팅', drawer.items.length, 'chat'));
+    chips.append(chip('all', '전체', own + otherItems.length));
+    if (!target) chips.append(chip('this', '이 채팅', own, 'chat'));
     for (const [name, count] of counts) { const node = chip(name, shortChatLabel(name), count, 'chat'); node.title = name; chips.append(node); }
     bar.append(chips);
     return bar;
@@ -1240,6 +1342,7 @@ function row(item) {
         // Names sit in their own span so a long one is cut short with "…" (full name on hover).
         if (folderName) { const tag = el('span', 'cd-folder-tag'); tag.append(icon('folder'), el('span', 'cd-tag-text', folderName)); tag.title = folderName; line.append(tag); }
         if (otherChat(item)) { const tag = el('span', 'cd-folder-tag cd-chat-tag'); tag.append(icon('chat'), el('span', 'cd-tag-text', shortChatLabel(item.otherChat))); tag.title = item.otherChat; line.append(tag); }
+        if (item.kept) { const tag = el('span', 'cd-folder-tag'); tag.append(icon('bolt'), 'QR'); line.prepend(tag); }
         line.append(meta.join(' · '));
         main.append(line);
     } else {
@@ -1353,7 +1456,7 @@ function formScreen(heading, fields, cancel, onSave) {
     const save = iconButton('check', '저장 (Ctrl+Enter)', onSave, '저장'); save.classList.add('cd-primary');
     footer.append(el('span', 'cd-spacer'), button('취소', cancel), save);
     const status = statusLine();
-    dialog.replaceChildren(bar, form, footer, status);
+    show(bar, form, footer, status);
 }
 
 // One editor for the title and the version being read (original, translation, ...). The body is
@@ -1372,7 +1475,7 @@ function editItem(item, version) {
     const body = el('textarea', 'cd-editor'); body.value = version.raw;
     const bodyLabel = el('label', 'cd-field cd-field-grow'); bodyLabel.append(el('span', 'cd-field-label', `${version.label.replace(/\(수정\)$/, '')} 고치기`), body);
     const hint = version.key === 'original'
-        ? '원문을 바로 고칩니다. 대화로 복원하면 고친 내용이 돌아갑니다.'
+        ? item.kept ? '원문을 바로 고칩니다.' : '원문을 바로 고칩니다. 대화로 복원하면 고친 내용이 돌아갑니다.'
         : '지금 보고 있는 본문을 바로 고칩니다.';
     const cancel = () => { editing = null; readerReturn = null; if (wasReader) showReader(item); else render(); };
     const save = () => {
@@ -1464,7 +1567,7 @@ function showReader(item) {
         stepReader(event.key === 'ArrowRight' ? 1 : -1);
     });
     const status = statusLine();
-    dialog.replaceChildren(bar, content, foot, status); content.scrollTop = 0;
+    show(bar, content, foot, status); content.scrollTop = 0;
     content.focus({preventScroll:true});
 }
 
@@ -1557,7 +1660,7 @@ function showScrollReader(item) {
     });
     const foot = el('footer', 'cd-reader-foot'); foot.append(makeNav());
     bar.append(back, makeNav(), tools);
-    dialog.replaceChildren(bar, content, foot, statusLine());
+    show(bar, content, foot, statusLine());
     if (pageCount > 1) {
         const pager = el('div', 'cd-pagination cd-scroll-pages');
         const after = Math.min(PAGE_SIZE, readerItems.length - (pageNo + 1) * PAGE_SIZE);
@@ -1643,6 +1746,237 @@ function showReaderList() {
     if (matchMedia('(pointer: coarse)').matches) popup.focus(); else input.focus();
 }
 let listFit = null;
+
+// ---- Picking a bot, and the QR space ----
+let botsFrom = 'archive', botSearch = '', openBot = null, botsShown = 60, counting = null;
+const botChats = new Map();
+function avatarOf(bot) {
+    const image = el('img', 'cd-avatar'); image.alt = ''; image.loading = 'lazy';
+    image.src = context().getThumbnailUrl?.('avatar', bot.avatar) ?? `/thumbnail?type=avatar&file=${encodeURIComponent(bot.avatar)}`;
+    return image;
+}
+// Everything 별지 shows goes through here: the QR space's frame stays in place, and in the page, throughout.
+function show(...nodes) {
+    const host = space?.host;
+    for (const node of [...dialog.childNodes]) if (node !== host) node.remove();
+    if (host && host.parentNode !== dialog) dialog.prepend(host);
+    host?.classList.toggle('cd-parked', !(view === 'qr' && !editing && !reader && dialog.open !== false && space.showing(shownBot())));
+    dialog.append(...nodes);
+}
+function fillTabs(tabs, ctx, total, locked) {
+    for (const [key, label, name] of [['archive', '보관함', 'star'], ['select', '보관하기', 'all'], ['qr', 'QR', 'bolt']]) {
+        const tab = button(label, () => {
+            if (view === key) return;
+            view = key; page = 0; search = ''; turnToMatches(); editMode = false; selected.clear(); expanded.clear();
+            if (key !== 'select') ctx.accountStorage?.setItem('sideleaf.qr', key === 'qr' ? '1' : '');
+            render();
+        }, 'cd-tab');
+        tab.prepend(icon(name));
+        if (key === 'archive' && total !== null) tab.append(el('span', 'cd-count', String(total)));
+        tab.setAttribute('aria-pressed', String(view === key)); tab.disabled = locked || key === 'select' && Boolean(target);
+        tabs.append(tab);
+    }
+    return tabs;
+}
+function choose(bot) {
+    const own = currentBot();
+    target = bot && targetKey(bot) !== targetKey(own) ? bot : null;
+    page = 0; search = ''; chatView = 'all'; folderView = 'all'; editMode = false;
+    selected.clear(); expanded.clear(); versionChoice.clear(); swipeChoice.clear(); searchTurned.clear();
+    if (view === 'bots') view = botsFrom;
+    if (others?.key !== othersKey()) others = null;
+    render();
+}
+async function chatsOf(bot, metadata = false) {
+    const response = await fetch('/api/characters/chats', { method: 'POST', headers: context().getRequestHeaders(), body: JSON.stringify({ avatar_url: bot.avatar, metadata }) });
+    if (!response.ok) throw new Error('채팅 목록을 읽지 못했습니다.');
+    return Object.values(await response.json() || {}).filter(entry => entry?.file_name)
+        .map(entry => ({ name: String(entry.file_name).replace(/\.jsonl$/, ''), at: Date.parse(entry.last_mes) || Number(entry.last_mes) || 0, metadata: entry.chat_metadata }))
+        .sort((a, b) => b.at - a.at || b.name.localeCompare(a.name));
+}
+// Counting reads every bot's list of chats once, so it runs only when asked for.
+async function countAll() {
+    if (counting) { counting = null; render(); return; }
+    const mine = counting = { done: 0, total: 0 }, bots = [...context().characters], found = {};
+    mine.total = bots.length; render();
+    const worker = async () => {
+        while (bots.length && counting === mine) {
+            const bot = bots.shift();
+            try {
+                const chats = await chatsOf(bot, true), results = await keptResults.load(bot.avatar);
+                found[bot.avatar] = results.length + chats.reduce((sum, chat) => sum + storedCount({ chatMetadata: chat.metadata }), 0);
+            } catch (error) { console.warn('[Sideleaf] Could not count', bot.name, error); }
+            mine.done++;
+            const label = dialog?.querySelector('.cd-count-all span'); if (label) label.textContent = `${mine.done}/${mine.total}`;
+        }
+    };
+    await Promise.all(Array.from({ length: 3 }, worker));
+    setCounts(found);
+    if (counting === mine) { counting = null; if (view === 'bots') render(); }
+}
+let onlyKept = false;
+function renderBots() {
+    const ctx = context(), own = currentBot(ctx), shown = shownBot(ctx), counts = keptCounts();
+    const bar = el('header', 'cd-header'), left = el('div', 'cd-brand');
+    left.append(iconButton('back', '돌아가기', () => { view = botsFrom; render(); }), el('h2', '', '봇 고르기')); bar.append(left);
+    const controls = el('div', 'cd-controls'), line = el('div', 'cd-toolbar'), field = el('label', 'cd-search-field'), input = el('input', 'cd-search');
+    input.type = 'search'; input.placeholder = '봇 검색'; input.value = botSearch; input.setAttribute('aria-label', '봇 검색'); field.append(icon('search'), input);
+    const only = iconButton('star', '보관한 봇만 보기', () => { onlyKept = !onlyKept; botsShown = 60; render(); }, '보관한 봇만'); only.classList.add('cd-switch'); only.setAttribute('aria-pressed', String(onlyKept));
+    const count = iconButton(counting ? 'stop' : 'refresh', counting ? '세기 멈추기' : '모든 봇의 보관 개수 세기', countAll, counting ? `${counting.done}/${counting.total}` : ''); count.classList.add('cd-count-all');
+    line.append(field, only, count); controls.append(line);
+    const list = el('div', 'cd-list'); list.setAttribute('aria-label', '봇');
+    const bots = ctx.characters.filter(bot => bot?.avatar).map((bot, i) => ({ bot, i }))
+        .sort((a, b) => Number(b.bot.avatar === own?.avatar) - Number(a.bot.avatar === own?.avatar) || (Number(b.bot.date_last_chat) || 0) - (Number(a.bot.date_last_chat) || 0) || a.i - b.i).map(entry => entry.bot);
+    const card = bot => {
+        const box = el('article', 'cd-card'), head = el('div', 'cd-card-head cd-bot'), main = el('div', 'cd-card-main'), side = el('div', 'cd-card-side');
+        main.append(el('strong', 'cd-card-title', bot.name));
+        if (bot.avatar === own?.avatar) main.append(el('span', 'cd-card-meta', '지금 열린 봇'));
+        const go = () => choose(bot.avatar === own?.avatar ? null : { avatar: bot.avatar, name: bot.name, chat: String(bot.chat) });
+        head.tabIndex = 0; head.setAttribute('role', 'button'); head.append(avatarOf(bot), main);
+        head.addEventListener('click', go); head.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); go(); } });
+        if (counts[bot.avatar]) { const kept = el('span', 'cd-count cd-bot-kept'); kept.append(icon('star'), String(counts[bot.avatar])); side.append(kept); }
+        const open = openBot === bot.avatar;
+        const expand = iconButton(open ? 'up' : 'down', open ? '채팅 접기' : '채팅 고르기', () => { openBot = open ? null : bot.avatar; fill(); }); expand.setAttribute('aria-expanded', String(open));
+        side.append(expand); box.append(head, side);
+        if (open) box.append(chatsBox(bot));
+        return box;
+    };
+    const chatsBox = bot => {
+        const box = el('div', 'cd-card-body cd-bot-chats'), known = botChats.get(bot.avatar);
+        if (!known) {
+            box.append(el('span', 'cd-spinner'));
+            chatsOf(bot).then(chats => { botChats.set(bot.avatar, chats); setTimeout(() => botChats.delete(bot.avatar), 60_000); return chats; }, () => null).then(chats => {
+                if (!box.isConnected) return;
+                if (chats) box.replaceWith(chatsBox(bot)); else box.replaceChildren(el('p', 'cd-hint', '채팅 목록을 읽지 못했습니다.'));
+            });
+            return box;
+        }
+        const prefix = `${bot.name} - `;
+        for (const chat of known) {
+            const here = own?.avatar === bot.avatar && own.chat === chat.name;
+            const entry = button(chat.name.startsWith(prefix) ? chat.name.slice(prefix.length) : chat.name, () => choose({ avatar: bot.avatar, name: bot.name, chat: chat.name }), 'cd-jump-item cd-bot-chat');
+            entry.prepend(icon('chat')); entry.title = chat.name;
+            if (here) entry.append(el('span', 'cd-count', '지금'));
+            if (shown?.avatar === bot.avatar && shown.chat === chat.name) entry.setAttribute('aria-current', 'true');
+            box.append(entry);
+        }
+        if (!known.length) box.append(el('p', 'cd-hint', '저장된 채팅이 없습니다.'));
+        return box;
+    };
+    const fill = () => {
+        const at = list.scrollTop, query = botSearch.trim().toLocaleLowerCase();
+        const found = bots.filter(bot => (!onlyKept || counts[bot.avatar]) && (!query || String(bot.name).toLocaleLowerCase().includes(query)));
+        list.replaceChildren(...found.slice(0, botsShown).map(card));
+        if (!found.length) { const empty = el('div', 'cd-empty'); empty.append(icon(onlyKept ? 'star' : 'search'), el('p', '', onlyKept && !query ? '아직 센 봇이 없습니다. 위의 세기 버튼을 누르면 모든 봇을 셉니다.' : '찾는 봇이 없습니다.')); list.append(empty); }
+        if (found.length > botsShown) { const more = button('더 보기', () => { botsShown += 60; fill(); }, 'cd-labelled'); more.classList.add('cd-bots-more'); list.append(more); }
+        list.scrollTop = at;
+    };
+    let timer;
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { botSearch = input.value; botsShown = 60; list.scrollTop = 0; fill(); }, 150); });
+    show(bar, controls, list, statusLine()); fill();
+}
+
+let space = null, shell = null, quickSet = null, quickFind = null, quickSets = null;
+import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
+function spaceFor() {
+    if (space) return space;
+    space = new QrSpace({ context, changed: spaceChanged, star: keepResult });
+    space.host = el('div', 'cd-space');
+    if (dialog) dialog.prepend(space.host);
+    return space;
+}
+// The sets the quick reply bar would show for this bot: its own first, then the ones for every chat.
+function setsFor(bot) {
+    const config = context().extensionSettings?.quickReplyV2, names = new Set(), out = [];
+    for (const link of [...(config?.characterConfigs?.[bot.avatar]?.setList ?? []), ...(config?.config?.setList ?? [])]) {
+        const name = typeof link?.set === 'string' ? link.set : link?.set?.name;
+        if (link?.isVisible === false || !name || names.has(name)) continue;
+        names.add(name);
+        const set = quickSets?.list?.find(entry => entry.name === name), list = set?.qrList?.filter(qr => !qr.isHidden) ?? [];
+        if (list.length) out.push({ set, list });
+    }
+    return out;
+}
+let spaceQueued = false;
+function spaceChanged() {
+    if (spaceQueued) return;
+    spaceQueued = true;
+    queueMicrotask(() => { spaceQueued = false; if (dialog && view === 'qr' && !editing && !reader && !busy) renderSpace(context()); });
+}
+function paintTabs() {
+    const badge = dialog?.querySelector('.cd-tabs .cd-count');
+    if (badge) badge.textContent = String(archiveTotal());
+}
+function archiveTotal(ctx = context()) {
+    const rest = manyChats(ctx) && others?.status === 'ready' && others.key === othersKey(ctx) ? others.items.length : 0;
+    return (target ? 0 : storedCount(ctx)) + rest + keptItems(ctx).length;
+}
+function renderSpace(ctx) {
+    stopWatching();
+    const bot = shownBot(ctx), grid = dialog.querySelector('.cd-quick-grid')?.scrollTop ?? 0, chipsAt = dialog.querySelector('.cd-quick .cd-chips')?.scrollLeft ?? 0;
+    const locked = isLocked(), controls = el('div', 'cd-controls');
+    controls.append(fillTabs(el('nav', 'cd-tabs'), ctx, archiveTotal(ctx), locked));
+    if (!bot) {
+        const box = el('div', 'cd-empty'); box.append(icon('bolt'), button('봇 고르기', () => { botsFrom = 'qr'; view = 'bots'; render(); }, 'cd-primary'));
+        show(header(ctx, null, locked), controls, box, statusLine()); return;
+    }
+    const mine = spaceFor(), ready = mine.showing(bot), working = mine.running || mine.waiting;
+    if (!ready && mine.state !== 'error') mine.open(bot);
+    const bar = el('div', 'cd-space-bar');
+    if (ready) {
+        const past = button(mine.fold ? '앞 대화 보기' : '앞 대화 접기', () => mine.setFold(!mine.fold)); past.append(icon(mine.fold ? 'down' : 'up')); bar.append(past);
+    }
+    bar.append(el('span', 'cd-spacer'));
+    if (working) {
+        bar.append(el('span', 'cd-spinner'), el('span', 'cd-space-name', working));
+        if (mine.running) bar.append(iconButton('stop', '멈추기', () => mine.stop()));
+    } else if (ready && mine.count()) {
+        bar.append(iconButton('trash', 'QR 결과 비우기', async () => {
+            if (await ctx.callGenericPopup('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.', ctx.POPUP_TYPE.CONFIRM)) mine.clear();
+        }));
+    }
+    const parts = [header(ctx, null, locked), controls];
+    if (bar.childElementCount > 1) parts.push(bar);
+    if (!ready) {
+        const box = el('div', 'cd-loading');
+        if (mine.state === 'error') box.append(el('p', '', mine.error), button('다시 열기', () => mine.open(bot), 'cd-primary'));
+        else box.append(el('span', 'cd-spinner'), el('p', '', mine.running ? `${mine.target?.name ?? ''} QR이 끝나면 엽니다` : 'QR 공간 여는 중'));
+        parts.push(box);
+    }
+    parts.push(quickDock(bot, Boolean(working) || locked), statusLine());
+    show(...parts);
+    dialog.querySelector('.cd-quick-grid').scrollTop = grid; const chips = dialog.querySelector('.cd-quick .cd-chips'); if (chips) chips.scrollLeft = chipsAt;
+}
+function quickDock(bot, locked) {
+    const dock = el('div', 'cd-quick'), bar = el('div', 'cd-folders'), grid = el('div', 'cd-quick-grid'), sets = setsFor(bot);
+    if (!sets.some(entry => entry.set.name === quickSet)) quickSet = sets[0]?.set.name ?? null;
+    const press = (set, qr) => spaceFor().run(shownBot(), { set, qr, label: qr.label || qr.title || 'QR' })
+        .then(() => { if (!dialog) globalThis.toastr?.success(qr.label || 'QR', '별지'); }, error => { console.error('[Sideleaf]', error); note(error.message, true); });
+    const fill = () => {
+        const query = (quickFind ?? '').trim().toLocaleLowerCase();
+        const found = sets.filter(entry => query || entry.set.name === quickSet).flatMap(({ set, list }) => list.filter(qr => !query || `${qr.label} ${qr.title ?? ''}`.toLocaleLowerCase().includes(query)).map(qr => ({ set, qr })));
+        grid.replaceChildren(...found.map(({ set, qr }) => {
+            const node = button(qr.icon && !qr.showLabel ? '' : qr.label, () => press(set, qr), 'cd-quick-button');
+            if (qr.icon) node.prepend(el('i', `fa-solid ${qr.icon}`));
+            node.title = qr.title || qr.label; node.disabled = locked; return node;
+        }));
+        if (!found.length) grid.append(el('p', 'cd-hint', sets.length ? '찾는 QR이 없습니다.' : '켜 둔 QR이 없습니다.'));
+    };
+    if (quickFind === null) {
+        const chips = el('div', 'cd-chips');
+        for (const { set } of sets) {
+            const chip = button(set.name, () => { quickSet = set.name; for (const node of chips.children) node.setAttribute('aria-pressed', String(node === chip)); grid.scrollTop = 0; fill(); }, 'cd-chip');
+            chip.setAttribute('aria-pressed', String(set.name === quickSet)); chips.append(chip);
+        }
+        bar.append(chips, iconButton('search', 'QR 검색', () => { quickFind = ''; render(); dialog.querySelector('.cd-quick .cd-search')?.focus(); }));
+    } else {
+        const field = el('label', 'cd-search-field'), input = el('input', 'cd-search'); input.type = 'search'; input.placeholder = 'QR 검색'; input.value = quickFind; input.setAttribute('aria-label', 'QR 검색');
+        input.addEventListener('input', () => { quickFind = input.value; fill(); });
+        field.append(icon('search'), input); bar.append(field, iconButton('close', '검색 닫기', () => { quickFind = null; render(); }));
+    }
+    fill(); dock.append(bar, grid);
+    return dock;
+}
 
 function moveEditor(item) {
     if (busy || pending) return;
@@ -1963,7 +2297,7 @@ function settingsScreen() {
         migrate.disabled = isGenerating(); nodes.push(migrate);
     }
     body.append(section('백업 · 저장 방식', ...nodes));
-    dialog.replaceChildren(bar, body, statusLine());
+    show(bar, body, statusLine());
 }
 
 // Runs as soon as the module loads, before the chat is drawn: the wand entry and the message
@@ -2020,6 +2354,7 @@ function initialize() {
     const queueButtons = measure => { measureNext ||= measure === true; if (buttonsQueued) return; buttonsQueued = true; setTimeout(() => { buttonsQueued = false; addMessageButtons(measureNext); measureNext = false; }, 16); };
     for (const event of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MORE_MESSAGES_LOADED']) on(event, () => queueButtons(false));
     on('CHAT_CHANGED', () => { queueButtons(true); updateWandIcon(); });
+    on('CHARACTER_RENAMED', (from, to) => { if (from && to && from !== to) keptResults.rename(from, to).catch(error => console.warn('[Sideleaf]', error)); });
     addMessageButtons(true);
     // Preview/dry-run generation also emits STARTED, sometimes without ENDED.
     // Read the core state instead of keeping a potentially stale event latch.

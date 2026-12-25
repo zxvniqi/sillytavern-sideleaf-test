@@ -2,6 +2,10 @@
 // segments so they inherit the stroke colour of the current theme.
 const paths = {
     // Brand mark: a filled star (별), distinct from the outline glyphs in the message menu.
+    bolt: ['M13 3.5 5.5 13.5h6l-1 7 7.5-10h-6l1-7Z'],
+    stop: ['M7.5 6.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z'],
+    home: ['M4.5 11 12 4.5l7.5 6.5', 'M6.5 9.5v9h11v-9'],
+    refresh: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3', 'M19.5 4v4.5H15'],
     star: ['M12 3.8L14.29 9.64L20.56 10.02L15.71 14.01L17.29 20.08L12 16.7L6.71 20.08L8.29 14.01L3.44 10.02L9.71 9.64Z'],
     search: ['M10.8 18a7.2 7.2 0 1 0 0-14.4 7.2 7.2 0 0 0 0 14.4Z', 'm20.4 20.4-4.5-4.5'],
     close: ['M6.5 6.5l11 11M17.5 6.5l-11 11'],

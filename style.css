@@ -389,3 +389,50 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 .sideleaf-pick-text { flex: 1 1 auto; min-width: 0; font-size: .92em; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .sideleaf-pick-text.sideleaf-open { display: block; overflow: visible; }
 .sideleaf-pick-row:has(input:not(:checked)) .sideleaf-pick-text { opacity: .45; }
+
+/* Bot at the top: tap to read another bot's archive or to open its chat in the QR space */
+#sideleaf-dialog .cd-header .cd-brand { flex: 1; }
+#sideleaf-dialog .cd-bot-pick { flex: 0 1 auto; min-width: 0; min-height: 46px; justify-content: flex-start; gap: 10px; padding: 5px 10px 5px 6px; text-align: start; }
+#sideleaf-dialog .cd-bot-pick > .cd-icon:last-child { width: 14px; height: 14px; flex-basis: 14px; color: var(--sl-muted); }
+#sideleaf-dialog .cd-bot-pick strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.08em; font-weight: 700; }
+#sideleaf-dialog .cd-bot-pick .cd-subtitle { font-size: .88em; }
+#sideleaf-dialog .cd-avatar { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%; object-fit: cover; background: var(--sl-hover); margin: 0; box-shadow: none; border: 0; }
+#sideleaf-dialog .cd-bot { align-items: center; }
+#sideleaf-dialog .cd-bot .cd-card-meta { font-size: .76em; }
+#sideleaf-dialog .cd-bot-kept { display: inline-flex; align-items: center; gap: 4px; font-size: .8em; color: var(--sl-fg); }
+#sideleaf-dialog .cd-bot-kept .cd-icon { width: 12px; height: 12px; flex-basis: 12px; color: var(--sl-ink); }
+#sideleaf-dialog .cd-bot-chats { display: flex; flex-direction: column; gap: 2px; }
+#sideleaf-dialog .cd-bot-chats .cd-spinner { width: 20px; height: 20px; margin: 6px auto; }
+#sideleaf-dialog .cd-bot-chat { flex-direction: row; align-items: center; justify-content: flex-start; gap: 9px; min-height: 42px; }
+#sideleaf-dialog .cd-bot-chat > .cd-icon { color: var(--sl-muted); }
+#sideleaf-dialog .cd-bot-chat > span:not(.cd-count) { overflow-wrap: anywhere; min-width: 0; }
+#sideleaf-dialog .cd-bots-more { align-self: center; flex-shrink: 0; }
+#sideleaf-dialog .cd-switch { min-height: 40px; padding: 5px 11px; color: var(--sl-muted); flex-shrink: 0; }
+#sideleaf-dialog .cd-switch[aria-pressed="true"] { background: var(--sl-tint); color: var(--sl-fg); border-color: color-mix(in srgb, var(--sl-ink) 50%, transparent); }
+#sideleaf-dialog .cd-count-all { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+
+/* QR space: the frame stays in the dialog all the time; out of sight, it keeps its size and goes on working */
+#sideleaf-dialog .cd-space { order: 2; flex: 1; min-height: 0; position: relative; }
+#sideleaf-dialog .cd-space.cd-parked { position: absolute; inset: 120px 0 190px; opacity: 0; pointer-events: none; z-index: -1; visibility: hidden; }
+#sideleaf-dialog .cd-space-frame { display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent; }
+#sideleaf-dialog .cd-space ~ .cd-quick { order: 3; }
+#sideleaf-dialog .cd-space ~ .cd-status { order: 4; }
+#sideleaf-dialog .cd-space-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 2px var(--sl-gap); flex-shrink: 0; font-size: .92em; color: var(--sl-muted); }
+#sideleaf-dialog .cd-space-bar > .cd-button { min-height: 34px; color: var(--sl-muted); }
+#sideleaf-dialog .cd-space-bar > .cd-button:first-child { margin-left: -10px; }
+#sideleaf-dialog .cd-space-bar .cd-icon { width: 15px; height: 15px; flex-basis: 15px; }
+#sideleaf-dialog .cd-space-bar .cd-spinner { width: 16px; height: 16px; border-width: 2px; flex: none; }
+#sideleaf-dialog .cd-space-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sideleaf-dialog .cd-quick { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px var(--sl-gap) calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--sl-line); }
+#sideleaf-dialog .cd-quick .cd-chip { padding: 4px 12px; }
+#sideleaf-dialog .cd-quick-grid { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; max-height: 134px; overflow-y: auto; overscroll-behavior: contain; }
+#sideleaf-dialog .cd-quick-button { min-height: 38px; max-width: 100%; padding: 0 13px; border-radius: 20px; border-color: var(--sl-line); font-size: .86em; }
+#sideleaf-dialog .cd-quick-button span { overflow: hidden; text-overflow: ellipsis; }
+/* 별지 closed with a QR space open: still part of the page, but unseen and untouchable */
+#sideleaf-dialog.cd-asleep { display: flex; flex-direction: column; position: fixed; inset: 0; opacity: 0; visibility: hidden; pointer-events: none; z-index: -1; }
+@media (max-width: 600px) {
+    #sideleaf-dialog .cd-switch span { display: none; }
+    #sideleaf-dialog .cd-switch { width: 40px; padding: 0; }
+    #sideleaf-dialog .cd-header { gap: 8px; }
+    #sideleaf-dialog .cd-actions { gap: 2px; }
+}

@@ -8,7 +8,7 @@ export function portableChat(ctx, drawer) {
     return [{user_name:ctx.name1, character_name:ctx.name2, chat_metadata:{...ctx.chatMetadata,[KEY]:drawer}}, ...ctx.chat];
 }
 
-function toBase64(text) {
+export function toBase64(text) {
     const bytes = new TextEncoder().encode(text), chunks = [];
     // Chunked to stay under the argument limit of String.fromCharCode.
     for (let i = 0; i < bytes.length; i += 16384) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 16384)));

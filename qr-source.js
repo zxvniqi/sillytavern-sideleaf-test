@@ -6,11 +6,13 @@ const GRACE_MS = 3000;
 const LIMIT_MS = 30 * 60_000;
 
 // Observe native QR UI only. Do not replace QR functions or read QR scripts.
-export function installQrSource(getContext) {
+// `doc` is the page to watch; `active` tells of a run started without a click on the page (the QR space).
+export function installQrSource(getContext, { doc = globalThis.document, active = () => false } = {}) {
+    const document = doc, Element = doc.defaultView?.Element ?? globalThis.Element;
     let run = null;
     let observer = null;
     const stop = () => { run = null; observer?.disconnect(); observer = null; };
-    const scriptActive = () => document.getElementById('form_sheld')?.classList.contains('isExecutingCommandsFromChatInput');
+    const scriptActive = () => active() || document.getElementById('form_sheld')?.classList.contains('isExecutingCommandsFromChatInput');
     const popupOpen = () => Boolean(document.querySelector('dialog.popup[open]'));
     const valid = () => run && Date.now() - run.started < LIMIT_MS && run.chat === chatIdentity(getContext())
         && (!run.endsAt || Date.now() < run.endsAt || scriptActive() || popupOpen());
@@ -95,4 +97,5 @@ export function installQrSource(getContext) {
     // A person pressing Stop ends the run; a stop inside a still-running script (or by another extension) does not.
     if (ctx.eventTypes.GENERATION_STOPPED) ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED, () => { if (!scriptActive()) stop(); });
     if (ctx.eventTypes.GENERATION_ENDED) ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED, settle);
+    return { start, end: settle };
 }
