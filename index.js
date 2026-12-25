@@ -532,6 +532,7 @@ function close(discardEdit = false) {
     if (editing && !discardEdit) { note('편집을 저장하거나 취소한 뒤 닫아주세요.', true); return; }
     clearTimeout(searchTimer);
     themeWatch?.stop(); stopWatching();
+    if (dialog && space?.host && !space.host.classList.contains('cd-parked')) space.park(true);
     dialog?.close();
     // A QR space goes on working with 별지 closed: a frame taken out of the page would start over.
     if (space?.alive || space?.state === 'opening') { show(); dialog.classList.remove('cd-reading'); dialog.classList.add('cd-asleep'); dialog.inert = true; shell = dialog; } else { dialog?.remove(); shell = null; }
@@ -1776,7 +1777,12 @@ function show(...nodes) {
     const host = space?.host, stay = nodes.find(node => node.parentNode === dialog);
     for (const node of [...dialog.childNodes]) if (node !== host && node !== stay) node.remove();
     if (host && host.parentNode !== dialog) dialog.prepend(host);
-    host?.classList.toggle('cd-parked', !(view === 'qr' && !editing && !reader && dialog.open !== false && space.showing(shownBot())));
+    if (host) {
+        const away = !(view === 'qr' && !editing && !reader && dialog.open !== false && space.showing(shownBot()));
+        if (away && !host.classList.contains('cd-parked')) space.park(true);
+        host.classList.toggle('cd-parked', away);
+        if (!away) space.park(false);
+    }
     // A node still in place keeps its focus (and the phone's keyboard); the rest goes around it.
     if (stay) { const at = nodes.indexOf(stay); stay.before(...nodes.slice(0, at)); stay.after(...nodes.slice(at + 1)); }
     else dialog.append(...nodes);

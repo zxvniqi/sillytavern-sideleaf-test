@@ -543,6 +543,16 @@ export class QrSpace {
         this.store();
         if (this.alive && this.state === 'ready') { this.inner.chat.forEach(clean); this.mark(); }
     }
+    // Out of sight the page loses its place. It comes back where it was, or at a result made meanwhile.
+    park(away) {
+        if (this.state !== 'ready' || away === Boolean(this.place)) return;
+        const chat = this.window.document.getElementById('chat'), key = targetKey(this.target);
+        if (away) { this.place = { key, top: chat.scrollTop, length: this.inner.chat.length }; return; }
+        const { key: was, top, length } = this.place; this.place = null;
+        if (was !== key) return;
+        const more = this.inner.chat.length > length;
+        this.window.requestAnimationFrame(() => { if (more) chat.querySelector('.last_mes')?.scrollIntoView({ block: 'start' }); else chat.scrollTop = top; });
+    }
     setFold(fold) { this.fold = fold; this.mark(); this.changed(); if (!fold) this.window?.document.querySelector('#chat > .mes:not(.sideleaf-old)')?.scrollIntoView({ block: 'end' }); }
     count() { return this.showing(this.target) ? this.inner.chat.filter(message => !this.old.has(message)).length : 0; }
     drop() {
@@ -550,7 +560,7 @@ export class QrSpace {
         this.epoch++;
         this.cut?.(new Error('QR 공간이 닫혔습니다.')); this.cut = null;
         const frame = this.frame; this.frame = null; this.state = 'off';
-        this.running = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
+        this.running = null; this.place = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
         frame?.remove();
     }
 }
