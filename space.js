@@ -24,7 +24,7 @@ const SHARED_STORAGE = key => key.startsWith('gemini_cost_');
 const STYLE = `
 #top-bar, #top-settings-holder, #form_sheld, #left-nav-panel, #right-nav-panel, #expression-wrapper, #visual-novel-wrapper, #loader, #preloader,
 body.sideleaf-fold #chat > .mes.sideleaf-old, body.sideleaf-fold #show_more_messages { display: none !important; }
-#sheld { position: fixed !important; inset: 0 !important; width: 100% !important; max-width: none !important; height: 100% !important; max-height: none !important; margin: 0 !important; padding: 0 !important; transform: none !important; }
+#sheld { position: fixed !important; inset: 0 auto auto 0 !important; width: 100vw !important; max-width: none !important; height: 100vh !important; min-height: 0 !important; max-height: none !important; margin: 0 !important; padding: 0 !important; transform: none !important; }
 #chat { flex: 1 1 auto !important; height: 100% !important; max-height: none !important; border-radius: 0 !important; margin: 0 !important; }
 .sideleaf-space-star { opacity: .55; }
 .sideleaf-space-star.sideleaf-kept { opacity: 1; color: var(--SmartThemeQuoteColor, currentColor); }

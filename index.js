@@ -1,4 +1,4 @@
-import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, deleteSwipePlan,orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan, swipeCount, savedSwipe } from './model.js';
+import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, deleteSwipePlan,orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan, swipeCount, savedSwipe, sourceTitle } from './model.js';
 import { icon } from './icons.js';
 import { installQrSource } from './qr-source.js';
 import { readableText, fullDetailsText } from './reading-text.js';
