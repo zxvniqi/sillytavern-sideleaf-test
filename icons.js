@@ -3,6 +3,7 @@
 const paths = {
     // Brand mark: a filled star (별), distinct from the outline glyphs in the message menu.
     bolt: ['M13 3.5 5.5 13.5h6l-1 7 7.5-10h-6l1-7Z'],
+    puzzle: ['M4.5 8.5h3.9a2.6 2.6 0 1 1 4.6 0h4v3.9a2.6 2.6 0 1 1 0 4.6v3.5H4.5Z'],
     stop: ['M7.5 6.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z'],
     home: ['M4.5 11 12 4.5l7.5 6.5', 'M6.5 9.5v9h11v-9'],
     refresh: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3', 'M19.5 4v4.5H15'],

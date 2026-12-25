@@ -20,12 +20,12 @@ const SKIP = new Set(['gallery', 'assets', 'token-counter', 'sillytavern-sidelea
 // Running totals kept in browser storage that a run in the space should add to.
 const SHARED_STORAGE = key => key.startsWith('gemini_cost_');
 
-// Only the messages show: the bars, panels and input around them belong to the main page.
+// Only the results show: the chat before them, and the bars, panels and input around them belong to the main page.
 const STYLE = `
 #top-bar, #top-settings-holder, #form_sheld, #left-nav-panel, #right-nav-panel, #expression-wrapper, #visual-novel-wrapper, #loader, #preloader,
 body.sideleaf-fold #chat > .mes.sideleaf-old, body.sideleaf-fold #show_more_messages, html body #chat#chat .mes .avatar { display: none !important; }
 #sheld { position: fixed !important; inset: 0 auto auto 0 !important; width: 100vw !important; max-width: none !important; height: 100vh !important; min-height: 0 !important; max-height: none !important; margin: 0 !important; padding: 0 !important; transform: none !important; }
-#chat { flex: 1 1 auto !important; height: 100% !important; max-height: none !important; border-radius: 0 !important; margin: 0 !important; }
+#chat { padding-bottom: 66px !important; flex: 1 1 auto !important; height: 100% !important; max-height: none !important; border-radius: 0 !important; margin: 0 !important; }
 .sideleaf-space-star { opacity: .55; }
 .sideleaf-space-star.sideleaf-kept { opacity: 1; color: var(--SmartThemeQuoteColor, currentColor); }
 `;
@@ -35,11 +35,12 @@ export const targetKey = target => target ? JSON.stringify([target.avatar, targe
 export class QrSpace {
     // context(): the main page's SillyTavern context. changed(): something to show has changed.
     // star(target, message, kept, body): keep a result (gives its id) or drop the kept one (gives '').
-    constructor({ context, changed, star }) {
-        this.context = context; this.changed = changed; this.star = star;
+    // notes(avatar): the texts to add to what a quick reply sends, { end, start, four }.
+    constructor({ context, changed, star, notes }) {
+        this.context = context; this.changed = changed; this.star = star; this.notes = notes;
         this.host = null; this.frame = null; this.target = null; this.state = 'off'; this.error = '';
         this.running = null; this.waiting = null; this.tap = { from: 0, until: 0 }; this.reads = 0;
-        this.fold = true; this.old = new WeakSet(); this.tail = Promise.resolve(); this.opening = null;
+        this.old = new WeakSet(); this.tail = Promise.resolve(); this.opening = null;
         this.results = new Map(); this.synced = {}; this.settled = false; this.epoch = 0; this.absent = '';
         try { this.results = new Map(JSON.parse(sessionStorage.getItem('sideleaf.space') || '[]')); } catch { /* start empty */ }
     }
@@ -126,8 +127,8 @@ export class QrSpace {
         doc.close();
         await this.started(epoch);
         const W = this.window;
-        [this.core, this.world, this.personas, this.qr, this.commands] = await this.inside(Promise.all(
-            ['script.js', 'scripts/world-info.js', 'scripts/personas.js', 'scripts/extensions/quick-reply/src/QuickReplySet.js', 'scripts/slash-commands.js']
+        [this.core, this.world, this.personas, this.qr, this.commands, this.openai] = await this.inside(Promise.all(
+            ['script.js', 'scripts/world-info.js', 'scripts/personas.js', 'scripts/extensions/quick-reply/src/QuickReplySet.js', 'scripts/slash-commands.js', 'scripts/openai.js']
                 .map(path => W.eval(`import(${JSON.stringify(at(path))})`))));
         this.dress(); this.watch();
     }
@@ -258,7 +259,7 @@ export class QrSpace {
         const parent = this.context(), fresh = parent.characters.find(character => character.avatar === target.avatar);
         if (!fresh) throw new Error('봇을 찾지 못했습니다.');
         this.target = { avatar: target.avatar, chat: target.chat, name: fresh.name };
-        this.raw = null; this.settled = false; this.fold = true;
+        this.raw = null; this.settled = false;
         this.sync();
         const list = this.inner.characters;
         let index = list.findIndex(character => character.avatar === target.avatar);
@@ -426,7 +427,7 @@ export class QrSpace {
                 // Made after the frame opened: a new frame has it. Once per change, in case it does not.
                 const more = absent && absent !== this.absent; this.absent = absent;
                 if (!mine || more && !once) { missing = true; this.drop(); this.set('off'); return; }
-                this.running = quick.label; this.waiting = null; this.source.start(quick.label); this.changed();
+                this.running = quick.label; this.waiting = null; this.source.start(quick.label); this.addNotes(); this.changed();
                 try { await this.inside(mine.execute()); await this.idle(); }
                 // What follows at once, such as an automatic translation, still belongs to the run.
                 finally { this.running = null; this.leave(6_000); if (this.alive) this.source.end(); if (this.alive) { this.collect(); this.mark(); } this.changed(); }
@@ -435,6 +436,18 @@ export class QrSpace {
         if (!missing) return;
         if (once) throw new Error('QR을 찾지 못했습니다.');
         return this.run(target, quick, true);
+    }
+    // The notes switched on for this bot, as extension prompts of the space. The system prompt they would go
+    // behind may be switched off; they then go before the oldest messages instead.
+    addNotes() {
+        if (!this.alive || !this.target) return;
+        const inner = this.inner, notes = this.notes(this.target.avatar);
+        let main = true;
+        try { if (inner.mainApi === 'openai') main = this.openai.promptManager.getPromptCollection('normal').has('main'); } catch { /* as usual */ }
+        for (const [name, text, place, depth] of [['end', notes.end, 1, 0], ['four', notes.four, 1, 4], ['start', notes.start, main ? 0 : 1, main ? 0 : 9999]]) {
+            const key = `sideleaf_note_${name}`;
+            if (text || inner.extensionPrompts?.[key]) inner.setExtensionPrompt(key, text ? inner.substituteParams(text) : '', place, depth, false, 0);
+        }
     }
     // Quick replies edited on the main page since the frame opened: the same texts run here, also in those a
     // quick reply calls. Returns which are missing here.
@@ -488,6 +501,8 @@ export class QrSpace {
     }
     watch() {
         const { eventSource, eventTypes } = this.inner, later = () => { this.collect(); this.mark(); this.changed(); };
+        // Also for a swipe, or whatever else in the frame asks the AI for an answer.
+        eventSource.on(eventTypes.GENERATION_STARTED, () => this.addNotes());
         // Read again by something in the frame: its messages are new objects.
         eventSource.on(eventTypes.CHAT_CHANGED, async () => { if (this.state === 'ready' && !this.reloading && this.there()) { await this.adopt(); later(); } });
         for (const name of ['MESSAGE_DELETED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED']) {
@@ -499,7 +514,7 @@ export class QrSpace {
         let chat;
         try { chat = this.inner.chat; } catch { return; }
         const D = this.window.document;
-        D.body.classList.toggle('sideleaf-fold', this.fold);
+        D.body.classList.add('sideleaf-fold');
         for (const node of D.querySelectorAll('#chat > .mes[mesid]')) {
             const message = chat[Number(node.getAttribute('mesid'))], old = !message || this.old.has(message);
             node.classList.toggle('sideleaf-old', old);
@@ -555,7 +570,6 @@ export class QrSpace {
         const more = this.inner.chat.length > length;
         this.window.requestAnimationFrame(() => { if (more) chat.querySelector('.last_mes')?.scrollIntoView({ block: 'start' }); else chat.scrollTop = top; });
     }
-    setFold(fold) { this.fold = fold; this.mark(); this.changed(); if (!fold) this.window?.document.querySelector('#chat > .mes:not(.sideleaf-old)')?.scrollIntoView({ block: 'end' }); }
     count() { return this.showing(this.target) ? this.inner.chat.filter(message => !this.old.has(message)).length : 0; }
     drop() {
         try { this.collect(); } catch { /* its page is already gone */ }

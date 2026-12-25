@@ -5,6 +5,7 @@ import { readableText, fullDetailsText } from './reading-text.js';
 import { ArchiveFiles, portableChat } from './archive-files.js';
 import { KeptResults } from './kept.js';
 import { QrSpace, targetKey } from './space.js';
+import { NOTE_PLACES, chatText, chatTime, noteName, notePrompts, notesFor, parseNotes } from './notes.js';
 
 const context = () => SillyTavern.getContext();
 // Older SillyTavern builds may not export isGenerating; a failed static import would stop the whole
@@ -533,7 +534,7 @@ function close(discardEdit = false) {
     clearTimeout(searchTimer);
     themeWatch?.stop(); stopWatching();
     if (dialog && space?.host && !space.host.classList.contains('cd-parked')) space.park(true);
-    dialog?.close();
+    closeSheet(); dialog?.close();
     // A QR space goes on working with 별지 closed: a frame taken out of the page would start over.
     if (space?.alive || space?.state === 'opening') { show(); dialog.classList.remove('cd-reading'); dialog.classList.add('cd-asleep'); dialog.inert = true; shell = dialog; } else { dialog?.remove(); shell = null; }
     dialog = null; target = null; kept = null; counting = null; botSearch = '';
@@ -552,6 +553,7 @@ function downloadRecovery() {
 function onCancel(event) {
     event.preventDefault();
     if (!dialog) return;
+    if (sheet) { (sheet.back ?? closeSheet)(); return; }
     const jump = dialog.querySelector('.cd-jump');
     if (jump) { jump.remove(); dialog.querySelector('.cd-shade')?.remove(); return; }
     if (reader && !busy) { exitReader(); return; }
@@ -620,13 +622,16 @@ function watchTheme() {
 function header(ctx, drawer, locked) {
     const bar = el('header', 'cd-header');
     const brand = el('div', 'cd-brand'), bot = shownBot(ctx);
-    const pick = button('', () => { if (view !== 'bots') botsFrom = view === 'select' ? 'archive' : view; view = 'bots'; openBot = bot?.avatar ?? null; editMode = false; selected.clear(); render(); }, 'cd-labelled cd-bot-pick');
+    const pick = button('', () => { if (view !== 'bots') botsFrom = view === 'select' ? 'archive' : view; view = 'bots'; editMode = false; selected.clear(); render(); }, 'cd-labelled cd-bot-pick');
     const names = el('span', 'cd-brand-text'), chatName = bot ? chatLabel(bot.chat, ctx) : ctx.chatId ? String(ctx.chatId) : '';
     names.append(el('strong', '', bot?.name ?? (ctx.groupId != null ? ctx.groups?.find(group => group.id == ctx.groupId)?.name : '') ?? '별지'));
     if (chatName) names.append(el('span', 'cd-subtitle', chatName)); else if (!bot) names.append(el('span', 'cd-subtitle', '봇을 골라주세요'));
     pick.title = [bot?.name, bot?.chat].filter(Boolean).join('\n') || '봇 고르기'; pick.setAttribute('aria-label', `봇 고르기: ${bot?.name ?? ''} ${chatName}`.trim());
     pick.append(bot ? avatarOf(bot) : icon('star'), names, icon('down')); pick.disabled = locked; brand.append(pick);
     const actions = el('div', 'cd-actions');
+    if (view === 'qr' && bot && space?.showing(bot) && !space.running && !space.waiting && space.count()) actions.append(iconButton('trash', 'QR 결과 비우기', async () => {
+        if (await ctx.callGenericPopup('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.', ctx.POPUP_TYPE.CONFIRM)) space.clear();
+    }));
     if (target) { const home = iconButton('home', '지금 채팅으로', () => choose(null)); home.disabled = locked; actions.append(home); }
     if (drawer && view === 'archive' && drawer.items.length) {
         const toggle = iconButton(editMode ? 'check' : 'edit', editMode ? '편집 끝내기' : '여러 개 골라 복원·삭제·폴더 이동·순서 변경', () => { editMode = !editMode; selected.clear(); render(); }, editMode ? '완료' : '편집');
@@ -1765,7 +1770,7 @@ function showReaderList() {
 let listFit = null;
 
 // ---- Picking a bot, and the QR space ----
-let botsFrom = 'archive', botSearch = '', openBot = null, botsShown = 60, counting = null;
+let botsFrom = 'archive', botSearch = '', botsShown = 60, counting = null;
 const botChats = new Map();
 function avatarOf(bot) {
     const image = el('img', 'cd-avatar'); image.alt = ''; image.loading = 'lazy';
@@ -1777,7 +1782,7 @@ function show(...nodes) {
     const host = space?.host, stay = nodes.find(node => node.parentNode === dialog);
     const away = !(view === 'qr' && !editing && !reader && dialog.open !== false && space?.showing(shownBot()));
     if (host && away && !host.classList.contains('cd-parked')) space.park(true);
-    for (const node of [...dialog.childNodes]) if (node !== host && node !== stay) node.remove();
+    for (const node of [...dialog.childNodes]) if (node !== host && node !== stay && node !== sheet?.shade && node !== sheet?.box) node.remove();
     if (host && host.parentNode !== dialog) dialog.prepend(host);
     if (host) {
         host.classList.toggle('cd-parked', away);
@@ -1815,7 +1820,7 @@ async function chatsOf(bot, metadata = false) {
     const response = await fetch('/api/characters/chats', { method: 'POST', headers: context().getRequestHeaders(), body: JSON.stringify({ avatar_url: bot.avatar, metadata }) });
     if (!response.ok) throw new Error('채팅 목록을 읽지 못했습니다.');
     return Object.values(await response.json() || {}).filter(entry => entry?.file_name)
-        .map(entry => ({ name: String(entry.file_name).replace(/\.jsonl$/, ''), at: Date.parse(entry.last_mes) || Number(entry.last_mes) || 0, metadata: entry.chat_metadata }))
+        .map(entry => ({ name: String(entry.file_name).replace(/\.jsonl$/, ''), at: chatTime(entry.last_mes), text: entry.mes, count: Number.isFinite(Number(entry.chat_items)) ? Number(entry.chat_items) : null, metadata: entry.chat_metadata }))
         .sort((a, b) => b.at - a.at || b.name.localeCompare(a.name));
 }
 // Counting reads every bot's list of chats once, so it runs only when asked for.
@@ -1840,75 +1845,162 @@ async function countAll() {
     setCounts(found);
     if (counting === mine) { counting = null; if (view === 'bots' && dialog && !editing && !reader) refreshBots?.(); }
 }
-let onlyKept = false, refreshBots = null;
+// ---- A sheet over 별지: a bot's chats, or the QR notes ----
+// It stays while what is under it is drawn again (see show()).
+let sheet = null; // { shade, box, back }
+function closeSheet() { sheet?.shade.remove(); sheet?.box.remove(); sheet = null; }
+// `back` is what Esc and a tap outside do; without one they close the sheet.
+function fillSheet(label, head, body, back = null) {
+    if (!sheet) {
+        sheet = { shade: el('div', 'cd-shade cd-sheet-shade'), box: el('section', 'cd-sheet') };
+        sheet.box.tabIndex = -1; sheet.box.setAttribute('role', 'dialog');
+        sheet.shade.addEventListener('click', () => (sheet?.back ?? closeSheet)());
+        dialog.append(sheet.shade, sheet.box);
+        sheet.box.focus({ preventScroll: true });
+    }
+    sheet.back = back; sheet.box.setAttribute('aria-label', label);
+    const bar = el('div', 'cd-sheet-head'), list = el('div', 'cd-sheet-body');
+    bar.append(...head); list.append(...body); sheet.box.replaceChildren(bar, list);
+}
+
+let botGroup = 'all', refreshBots = null, picking = null;
+const KEPT_BOTS = 'kept', FAVORITE_BOTS = 'fav';
+const favoriteBot = bot => bot.fav === true || bot.fav === 'true' || bot.data?.extensions?.fav === true || bot.data?.extensions?.fav === 'true';
+// All, favourites, bots with something kept, then the tags in use.
+function botGroups(ctx, bots) {
+    const used = new Map();
+    for (const bot of bots) for (const tag of ctx.tagMap?.[bot.avatar] ?? []) used.set(tag, (used.get(tag) ?? 0) + 1);
+    const tags = (ctx.tags ?? []).filter(tag => used.has(tag.id)).sort((a, b) => used.get(b.id) - used.get(a.id)).slice(0, 12);
+    return [['all', '전체'], ...(bots.some(favoriteBot) ? [[FAVORITE_BOTS, '즐겨찾기']] : []), [KEPT_BOTS, '보관한 봇'], ...tags.map(tag => [`tag:${tag.id}`, tag.name])];
+}
 function renderBots() {
     const ctx = context(), own = currentBot(ctx), shown = shownBot(ctx); let counts = keptCounts();
     const bar = el('header', 'cd-header'), left = el('div', 'cd-brand');
     left.append(iconButton('back', '돌아가기', () => { view = botsFrom; render(); }), el('h2', '', '봇 고르기')); bar.append(left);
     const controls = el('div', 'cd-controls'), line = el('div', 'cd-toolbar'), field = el('label', 'cd-search-field'), input = el('input', 'cd-search');
     input.type = 'search'; input.placeholder = '봇 검색'; input.value = botSearch; input.setAttribute('aria-label', '봇 검색'); field.append(icon('search'), input);
-    const only = iconButton('star', '보관한 봇만 보기', () => { onlyKept = !onlyKept; botsShown = 60; render(); }, '보관한 봇만'); only.classList.add('cd-switch'); only.setAttribute('aria-pressed', String(onlyKept));
-    const countButton = () => { const node = iconButton(counting ? 'stop' : 'refresh', counting ? '확인 멈추기' : '모든 봇의 보관 개수 확인', countAll, counting ? `${counting.done}/${counting.total}` : ''); node.classList.add('cd-count-all'); return node; };
-    let count = countButton();
-    refreshBots = () => { counts = keptCounts(); const next = countButton(); count.replaceWith(next); count = next; fill(); };
-    line.append(field, only, count); controls.append(line);
-    const list = el('div', 'cd-list'); list.setAttribute('aria-label', '봇');
-    const bots = ctx.characters.filter(bot => bot?.avatar).map((bot, i) => ({ bot, i }))
-        .sort((a, b) => Number(b.bot.avatar === own?.avatar) - Number(a.bot.avatar === own?.avatar) || (Number(b.bot.date_last_chat) || 0) - (Number(a.bot.date_last_chat) || 0) || a.i - b.i).map(entry => entry.bot);
-    const card = bot => {
-        const box = el('article', 'cd-card'), head = el('div', 'cd-card-head cd-bot'), main = el('div', 'cd-card-main'), side = el('div', 'cd-card-side');
-        main.append(el('strong', 'cd-card-title', bot.name));
-        if (bot.avatar === own?.avatar) main.append(el('span', 'cd-card-meta', '지금 열린 봇'));
-        const go = () => choose(bot.avatar === own?.avatar ? null : { avatar: bot.avatar, name: bot.name, chat: String(bot.chat) });
-        head.tabIndex = 0; head.setAttribute('role', 'button'); head.append(avatarOf(bot), main);
-        head.addEventListener('click', go); head.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); go(); } });
-        if (counts[bot.avatar]) { const kept = el('span', 'cd-count cd-bot-kept'); kept.append(icon('star'), String(counts[bot.avatar])); side.append(kept); }
-        const open = openBot === bot.avatar;
-        const expand = iconButton(open ? 'up' : 'down', open ? '채팅 접기' : '채팅 고르기', () => { openBot = open ? null : bot.avatar; fill(); }); expand.setAttribute('aria-expanded', String(open));
-        side.append(expand); box.append(head, side);
-        if (open) box.append(chatsBox(bot));
-        return box;
+    const sorted = ctx.accountStorage?.getItem('sideleaf.botSort') === 'name' ? 'name' : 'recent';
+    line.append(field, selectControl('sort', '정렬', [['recent', '최근순'], ['name', '이름순']], sorted, value => { ctx.accountStorage?.setItem('sideleaf.botSort', value); render(); }));
+    const all = ctx.characters.filter(bot => bot?.avatar), groups = botGroups(ctx, all), chips = el('div', 'cd-bot-groups');
+    if (!groups.some(([key]) => key === botGroup)) botGroup = 'all';
+    controls.append(line, chips);
+    const list = el('div', 'cd-list cd-bot-grid'); list.setAttribute('aria-label', '봇');
+    const bots = all.map((bot, i) => ({ bot, i })).sort((a, b) => sorted === 'name' ? String(a.bot.name).localeCompare(String(b.bot.name), 'ko') || a.i - b.i
+        : Number(b.bot.avatar === own?.avatar) - Number(a.bot.avatar === own?.avatar) || (Number(b.bot.date_last_chat) || 0) - (Number(a.bot.date_last_chat) || 0) || a.i - b.i).map(entry => entry.bot);
+    const inGroup = bot => botGroup === 'all' || (botGroup === FAVORITE_BOTS ? favoriteBot(bot) : botGroup === KEPT_BOTS ? counts[bot.avatar] : ctx.tagMap?.[bot.avatar]?.includes(botGroup.slice(4)));
+    const cell = bot => {
+        const node = button(bot.name, () => pickBot(bot, node), 'cd-bot-cell'); node.prepend(avatarOf(bot)); node.title = bot.name;
+        if (shown?.avatar === bot.avatar) node.setAttribute('aria-current', 'true');
+        if (counts[bot.avatar]) { const kept = el('span', 'cd-count cd-bot-kept'); kept.append(icon('star'), String(counts[bot.avatar])); node.append(kept); }
+        return node;
     };
-    const chatsBox = bot => {
-        const box = el('div', 'cd-card-body cd-bot-chats'), known = botChats.get(bot.avatar);
-        if (!known) {
-            box.append(el('span', 'cd-spinner'));
-            chatsOf(bot).then(chats => { botChats.set(bot.avatar, chats); setTimeout(() => botChats.delete(bot.avatar), 60_000); return chats; }, () => null).then(chats => {
-                if (!box.isConnected) return;
-                if (chats) box.replaceWith(chatsBox(bot)); else box.replaceChildren(el('p', 'cd-hint', '채팅 목록을 읽지 못했습니다.'));
-            });
-            return box;
-        }
-        const prefix = `${bot.name} - `;
-        for (const chat of known) {
-            const here = own?.avatar === bot.avatar && own.chat === chat.name;
-            const entry = button(chat.name.startsWith(prefix) ? chat.name.slice(prefix.length) : chat.name, () => choose({ avatar: bot.avatar, name: bot.name, chat: chat.name }, true), 'cd-jump-item cd-bot-chat');
-            entry.prepend(icon('chat')); entry.title = chat.name;
-            if (here) entry.append(el('span', 'cd-count', '지금'));
-            if (shown?.avatar === bot.avatar && shown.chat === chat.name) entry.setAttribute('aria-current', 'true');
-            box.append(entry);
-        }
-        if (!known.length) box.append(el('p', 'cd-hint', '저장된 채팅이 없습니다.'));
-        return box;
+    const fillGroups = () => {
+        chips.replaceChildren(...groups.map(([key, name]) => { const chip = button(name, () => { botGroup = key; botsShown = 60; list.scrollTop = 0; fillGroups(); fill(); }, 'cd-chip'); chip.setAttribute('aria-pressed', String(key === botGroup)); return chip; }));
+        if (botGroup !== KEPT_BOTS) return;
+        const count = iconButton(counting ? 'stop' : 'refresh', counting ? '확인 멈추기' : '모든 봇의 보관 개수 확인', countAll, counting ? `${counting.done}/${counting.total}` : ''); count.classList.add('cd-count-all'); chips.append(count);
     };
     const fill = () => {
         const at = list.scrollTop, query = botSearch.trim().toLocaleLowerCase();
-        const found = bots.filter(bot => (!onlyKept || counts[bot.avatar]) && (!query || String(bot.name).toLocaleLowerCase().includes(query)));
-        list.replaceChildren(...found.slice(0, botsShown).map(card));
-        if (!found.length) { const empty = el('div', 'cd-empty'); empty.append(icon(onlyKept ? 'star' : 'search'), el('p', '', onlyKept && !query ? '보관한 봇이 없습니다.' : '찾는 봇이 없습니다.')); if (onlyKept && !query && !counting) empty.append(button('모든 봇 확인', countAll, 'cd-primary')); list.append(empty); }
+        const found = bots.filter(bot => query ? String(bot.name).toLocaleLowerCase().includes(query) : inGroup(bot));
+        list.replaceChildren(...found.slice(0, botsShown).map(cell));
+        if (!found.length) {
+            const nothing = botGroup === KEPT_BOTS && !query, empty = el('div', 'cd-empty');
+            empty.append(icon(nothing ? 'star' : 'search'), el('p', '', nothing ? '보관한 봇이 없습니다.' : '찾는 봇이 없습니다.'));
+            if (nothing && !counting) empty.append(button('모든 봇 확인', countAll, 'cd-primary'));
+            list.append(empty);
+        }
         if (found.length > botsShown) { const more = button('더 보기', () => { botsShown += 60; fill(); }, 'cd-labelled'); more.classList.add('cd-bots-more'); list.append(more); }
         list.scrollTop = at;
     };
+    refreshBots = () => { counts = keptCounts(); fillGroups(); fill(); };
     let timer;
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { botSearch = input.value; botsShown = 60; list.scrollTop = 0; fill(); }, 150); });
-    show(bar, controls, list, statusLine()); fill();
+    show(bar, controls, list, statusLine()); fillGroups(); fill();
+}
+// A bot with one chat opens at once; with more, its chats are shown to pick from.
+async function pickBot(bot, node) {
+    if (node.getAttribute('aria-busy') === 'true') return;
+    picking = node;
+    const own = currentBot(), plain = bot.avatar === own?.avatar ? null : { avatar: bot.avatar, name: bot.name, chat: String(bot.chat) };
+    let chats = botChats.get(bot.avatar);
+    if (!chats) {
+        node.setAttribute('aria-busy', 'true');
+        try { chats = await chatsOf(bot); } catch (error) { if (node.isConnected && picking === node) note(error.message, true); return; } finally { node.removeAttribute('aria-busy'); }
+        botChats.set(bot.avatar, chats); setTimeout(() => botChats.delete(bot.avatar), 60_000);
+        // Another bot was tapped, or the list left, while this one's chats were being read.
+        if (!node.isConnected || view !== 'bots' || picking !== node) return;
+    }
+    const pick = chat => { closeSheet(); choose({ avatar: bot.avatar, name: bot.name, chat: chat.name }, true); };
+    if (chats.length < 2) { if (chats.length) pick(chats[0]); else choose(plain); return; }
+    const shown = shownBot(), cards = chats.map(chat => {
+        const card = button('', () => pick(chat), 'cd-jump-item cd-chat-card');
+        const said = chatText(chat.text), day = chat.at ? new Date(chat.at).toLocaleDateString('ko-KR', { ...(new Date(chat.at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }), month: 'long', day: 'numeric' }) : '';
+        if (said) card.append(el('span', 'cd-chat-said', said));
+        card.append(el('span', 'cd-chat-file', chat.name), el('span', 'cd-card-meta', [day, chat.count === null ? '' : `메시지 ${chat.count}개`].filter(Boolean).join(' · ')));
+        if (shown?.avatar === bot.avatar && shown.chat === chat.name) card.setAttribute('aria-current', 'true');
+        return card;
+    });
+    if (plain && botsFrom === 'archive') cards.unshift(button('모든 채팅', () => { closeSheet(); choose(plain); }, 'cd-labelled cd-chat-every'));
+    fillSheet(`${bot.name} 채팅 고르기`, [avatarOf(bot), el('strong', 'cd-sheet-title', bot.name), iconButton('close', '닫기', closeSheet)], cards);
+}
+
+// ---- QR notes ----
+const NOTES_KEY = 'sideleaf.qrNotes';
+const readNotes = () => parseNotes(context().accountStorage?.getItem(NOTES_KEY));
+function writeNotes(notes) {
+    context().accountStorage?.setItem(NOTES_KEY, JSON.stringify(notes));
+    dialog?.querySelector('.cd-note-button')?.replaceWith(noteButton());
+}
+function noteButton() {
+    const count = notesFor(readNotes(), shownBot()?.avatar).filter(note => note.on).length;
+    const node = button('', listNotes, 'cd-note-button'); node.append(icon('puzzle')); node.title = 'QR 지시'; node.setAttribute('aria-label', `QR 지시 ${count}개 켜짐`);
+    if (count) node.append(el('span', 'cd-count', String(count)));
+    return node;
+}
+function listNotes() {
+    const at = sheet?.box.querySelector('.cd-sheet-body')?.scrollTop ?? 0, avatar = shownBot()?.avatar ?? '', rows = notesFor(readNotes(), avatar).map(note => {
+        const row = el('div', 'cd-note'), main = button('', () => editNote(note), 'cd-note-main'), head = el('span', 'cd-note-head'), toggle = el('button', 'cd-toggle');
+        head.append(el('strong', '', noteName(note))); if (note.bot) head.append(el('span', 'cd-folder-tag', '이 봇만'));
+        main.append(head, el('span', 'cd-note-text', note.text));
+        toggle.type = 'button'; toggle.setAttribute('role', 'switch'); toggle.setAttribute('aria-label', noteName(note));
+        const paint = on => { toggle.setAttribute('aria-checked', String(on)); row.classList.toggle('cd-note-off', !on); };
+        toggle.addEventListener('click', () => { const on = toggle.getAttribute('aria-checked') !== 'true'; paint(on); writeNotes(readNotes().map(one => one.id === note.id ? { ...one, on } : one)); });
+        paint(note.on); row.append(main, toggle); return row;
+    });
+    const add = iconButton('plus', '지시 추가', () => editNote(null), '추가');
+    fillSheet('QR 지시', [el('strong', 'cd-sheet-title', 'QR 지시'), add, iconButton('close', '닫기', closeSheet)], rows.length ? rows : [el('p', 'cd-hint cd-sheet-empty', '아직 지시가 없습니다.')]);
+    sheet.box.querySelector('.cd-sheet-body').scrollTop = at;
+}
+function editNote(note) {
+    const bot = shownBot(), draft = note ? { ...note } : { id: id(), name: '', text: '', on: true, bot: '', at: 'end' };
+    const name = el('input', 'cd-input'), text = el('textarea', 'cd-input cd-note-area'), scope = el('div', 'cd-tabs');
+    name.placeholder = '이름'; name.value = draft.name; name.setAttribute('aria-label', '이름'); text.placeholder = '내용'; text.value = draft.text; text.setAttribute('aria-label', '내용');
+    for (const [label, value] of [['모든 봇', ''], ['이 봇만', bot?.avatar ?? '']]) {
+        const tab = button(label, () => { draft.bot = value; for (const node of scope.children) node.setAttribute('aria-pressed', String(node === tab)); }, 'cd-tab');
+        tab.setAttribute('aria-pressed', String(draft.bot === value)); scope.append(tab);
+    }
+    const save = button('저장', () => {
+        draft.name = name.value.trim(); draft.text = text.value.trim();
+        if (!draft.text) { text.focus(); return; }
+        const notes = readNotes(), there = notes.some(one => one.id === draft.id);
+        writeNotes(there ? notes.map(one => one.id === draft.id ? draft : one) : [...notes, draft]); listNotes();
+    }, 'cd-primary');
+    const head = [iconButton('back', '돌아가기', listNotes), el('strong', 'cd-sheet-title', note ? '지시 수정' : '새 지시')];
+    if (note) head.push(iconButton('trash', '삭제', async () => {
+        const ctx = context();
+        if (!await ctx.callGenericPopup(`‘${noteName(note)}’ 지시를 삭제할까요?`, ctx.POPUP_TYPE.CONFIRM)) return;
+        writeNotes(readNotes().filter(one => one.id !== note.id)); if (dialog) listNotes();
+    }));
+    // A tap outside must not throw away what was typed.
+    const changed = () => name.value.trim() !== draft.name || text.value.trim() !== draft.text;
+    fillSheet(note ? '지시 수정' : '새 지시', [...head, save], [name, text, scope, selectControl('append', '넣을 위치', NOTE_PLACES, draft.at, value => { draft.at = value; })], () => { if (!changed()) listNotes(); });
 }
 
 let space = null, shell = null, quickSet = null, quickFind = null, quickSets = null;
 import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
 function spaceFor() {
     if (space) return space;
-    space = new QrSpace({ context, changed: spaceChanged, star: keepResult });
+    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar) });
     space.host = el('div', 'cd-space cd-parked');
     if (dialog) dialog.prepend(space.host);
     return space;
@@ -1946,76 +2038,111 @@ function archiveTotal(ctx = context()) {
 }
 function renderSpace(ctx) {
     stopWatching();
-    const bot = shownBot(ctx), grid = dialog.querySelector('.cd-quick-grid')?.scrollTop ?? 0, chipsAt = dialog.querySelector('.cd-quick .cd-chips')?.scrollLeft ?? 0;
-    const locked = isLocked(), controls = el('div', 'cd-controls');
+    const bot = shownBot(ctx), locked = isLocked(), controls = el('div', 'cd-controls');
     controls.append(fillTabs(el('nav', 'cd-tabs'), ctx, archiveTotal(ctx), locked));
     if (!bot) {
         const box = el('div', 'cd-empty'); box.append(icon('bolt'), button('봇 고르기', () => { botsFrom = 'qr'; view = 'bots'; render(); }, 'cd-primary'));
         show(header(ctx, null, locked), controls, box, statusLine()); return;
     }
-    const mine = spaceFor(), ready = mine.showing(bot), working = mine.running || mine.waiting;
+    const mine = spaceFor(), ready = mine.showing(bot);
     const failed = mine.state === 'error' && targetKey(mine.wanted) === targetKey(bot);
     if (!ready && !failed) mine.open(bot);
-    const bar = el('div', 'cd-space-bar');
-    if (ready) {
-        const past = button(mine.fold ? '앞 대화 보기' : '앞 대화 접기', () => mine.setFold(!mine.fold)); past.append(icon(mine.fold ? 'down' : 'up')); bar.append(past);
-    }
-    bar.append(el('span', 'cd-spacer'));
-    if (working) {
-        bar.append(el('span', 'cd-spinner'), el('span', 'cd-space-name', working));
-        if (mine.running) bar.append(iconButton('stop', '멈추기', () => mine.stop()));
-    } else if (ready && mine.count()) {
-        bar.append(iconButton('trash', 'QR 결과 비우기', async () => {
-            if (await ctx.callGenericPopup('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.', ctx.POPUP_TYPE.CONFIRM)) mine.clear();
-        }));
-    }
     const parts = [header(ctx, null, locked), controls];
-    if (bar.childElementCount > 1) parts.push(bar);
     if (!ready) {
         const box = el('div', 'cd-loading');
         if (failed) box.append(el('p', '', mine.error), button('다시 열기', () => mine.open(bot), 'cd-primary'));
         else box.append(el('span', 'cd-spinner'), el('p', '', mine.running ? `${mine.target?.name ?? ''} QR이 끝나면 엽니다` : 'QR 공간 여는 중'));
         parts.push(box);
     }
-    const old = dialog.querySelector('.cd-quick'), off = Boolean(working) || locked;
-    // While a search is being typed, its field stays as it is.
-    if (old && quickFind !== null && old.dataset.bot === bot.avatar && old.contains(document.activeElement)) {
-        old.querySelectorAll('.cd-quick-button').forEach(node => { node.disabled = off; });
-        show(...parts, old, statusLine()); return;
-    }
-    parts.push(quickDock(bot), statusLine());
-    show(...parts);
-    dialog.querySelector('.cd-quick-grid').scrollTop = grid; const chips = dialog.querySelector('.cd-quick .cd-chips'); if (chips) chips.scrollLeft = chipsAt;
+    // The dock stays in place while its quick replies are the same: a line being swiped goes on moving, and
+    // a search being typed keeps its field.
+    const old = dialog.querySelector('.cd-quick'), groups = quickGroups(bot), sign = JSON.stringify([bot.avatar, quickFind === null, groups.map(group => [group.key, group.list.map(({ qr }) => [qr.id, qr.label, qr.icon, qr.showLabel])])]);
+    const dock = old?.sign === sign ? old : quickDock(bot, groups);
+    dock.sign = sign; dock.sync();
+    show(...parts, dock, statusLine());
+    if (dock !== old) dock.settle();
 }
-function quickDock(bot) {
-    const dock = el('div', 'cd-quick'), bar = el('div', 'cd-folders'), grid = el('div', 'cd-quick-grid'), sets = setsFor(bot);
-    dock.dataset.bot = bot.avatar;
-    if (!sets.some(entry => entry.set.name === quickSet)) quickSet = sets[0]?.set.name ?? null;
-    const press = (set, qr) => spaceFor().run(shownBot(), { set, qr, label: qr.label || qr.title || 'QR' })
-        .then(() => { if (!dialog) globalThis.toastr?.success(qr.label || 'QR', '별지'); }, error => { console.error('[Sideleaf]', error); note(error.message, true); });
-    const fill = () => {
-        const query = (quickFind ?? '').trim().toLocaleLowerCase(), locked = isLocked() || Boolean(space?.running || space?.waiting);
-        const found = sets.filter(entry => query || entry.set.name === quickSet).flatMap(({ set, list }) => list.filter(qr => !query || `${qr.label} ${qr.title ?? ''}`.toLocaleLowerCase().includes(query)).map(qr => ({ set, qr })));
-        grid.replaceChildren(...found.map(({ set, qr }) => {
-            const node = button(qr.icon && !qr.showLabel ? '' : qr.label, () => press(set, qr), 'cd-quick-button');
-            if (qr.icon) node.prepend(el('i', `fa-solid ${qr.icon}`));
-            node.title = qr.title || qr.label; node.disabled = locked; return node;
-        }));
-        if (!found.length) grid.append(el('p', 'cd-hint', sets.length ? '찾는 QR이 없습니다.' : '켜 둔 QR이 없습니다.'));
+// Turned with a finger; a mouse wheel over the line turns it too.
+function sideways(line) {
+    line.addEventListener('wheel', event => { if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || line.scrollWidth <= line.clientWidth) return; line.scrollLeft += event.deltaY; event.preventDefault(); }, { passive: false });
+    return line;
+}
+const FAVORITES = 'fav', RECENT = 'recent', quickKey = (set, qr) => `${set.name}\n${qr.id}`;
+const quickList = name => { try { const list = JSON.parse(context().accountStorage?.getItem(name) || '[]'); return Array.isArray(list) ? list.map(String) : []; } catch { return []; } };
+const quickAt = { key: '', line: 0, tabs: 0 };
+// Favourites and the last ones used come first, then the sets of this bot, then those for every chat.
+function quickGroups(bot) {
+    const sets = setsFor(bot), every = new Map(sets.flatMap(({ set, list }) => list.map(qr => [quickKey(set, qr), { set, qr }])));
+    const picked = name => quickList(name).map(key => every.get(key)).filter(Boolean), recent = picked('sideleaf.qrRecent');
+    if (!sets.length) return [];
+    return [{ key: FAVORITES, name: '즐겨찾기', icon: 'star', list: picked('sideleaf.qrFavorites') }, ...(recent.length ? [{ key: RECENT, name: '최근', icon: 'refresh', list: recent }] : []),
+        ...sets.map(({ set, list }) => ({ key: `set:${set.name}`, name: set.name, set: true, list: list.map(qr => ({ set, qr })) }))];
+}
+function quickDock(bot, groups) {
+    const dock = el('div', 'cd-quick'), lift = el('div', 'cd-lift'), bar = el('div', 'cd-folders'), line = sideways(el('div', 'cd-quick-line'));
+    if (!groups.some(group => group.key === quickSet)) quickSet = (groups.find(group => group.list.length) ?? groups[0])?.key ?? null;
+    const press = (set, qr) => {
+        const key = quickKey(set, qr);
+        context().accountStorage?.setItem('sideleaf.qrRecent', JSON.stringify([key, ...quickList('sideleaf.qrRecent').filter(one => one !== key)].slice(0, 12)));
+        spaceFor().run(shownBot(), { set, qr, label: qr.label || qr.title || 'QR' })
+            .then(() => { if (!dialog) globalThis.toastr?.success(qr.label || 'QR', '별지'); }, error => { console.error('[Sideleaf]', error); note(error.message, true); });
     };
+    const favorite = (set, qr) => {
+        const key = quickKey(set, qr), list = quickList('sideleaf.qrFavorites'), had = list.includes(key);
+        context().accountStorage?.setItem('sideleaf.qrFavorites', JSON.stringify(had ? list.filter(one => one !== key) : [...list, key]));
+        renderSpace(context()); note(had ? '즐겨찾기에서 뺐습니다.' : '즐겨찾기에 넣었습니다.');
+    };
+    const pill = ({ set, qr }) => {
+        let held = false, timer = null, from = null;
+        const node = button(qr.icon && !qr.showLabel ? '' : qr.label, event => { if (held) { held = false; event.preventDefault(); return; } press(set, qr); }, 'cd-quick-button');
+        if (qr.icon) node.prepend(el('i', `fa-solid ${qr.icon}`));
+        node.title = qr.title || qr.label;
+        const hold = () => { clearTimeout(timer); timer = null; if (held || node.disabled) return; held = true; favorite(set, qr); }, drop = () => { clearTimeout(timer); timer = null; };
+        node.addEventListener('pointerdown', event => { held = false; from = event; drop(); if (event.button === 0) timer = setTimeout(hold, 550); });
+        node.addEventListener('pointermove', event => { if (timer && Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) > 8) drop(); });
+        for (const name of ['pointerup', 'pointercancel', 'pointerleave']) node.addEventListener(name, drop);
+        node.addEventListener('contextmenu', event => { event.preventDefault(); hold(); });
+        return node;
+    };
+    const lock = () => { const off = isLocked() || Boolean(space?.running || space?.waiting); for (const node of line.querySelectorAll('.cd-quick-button')) node.disabled = off; };
+    const fill = () => {
+        const query = (quickFind ?? '').trim().toLocaleLowerCase(), sets = groups.filter(group => group.set);
+        const found = query ? sets.flatMap(group => group.list).filter(({ qr }) => `${qr.label} ${qr.title ?? ''}`.toLocaleLowerCase().includes(query)) : groups.find(group => group.key === quickSet)?.list ?? [];
+        line.replaceChildren(...found.map(pill));
+        if (!found.length) line.append(el('p', 'cd-hint', !groups.length ? '켜 둔 QR이 없습니다.' : query ? '찾는 QR이 없습니다.' : 'QR을 길게 누르면 여기에 모입니다.'));
+        lock();
+    };
+    line.addEventListener('scroll', () => { if (line.isConnected && quickFind === null) { quickAt.key = quickSet; quickAt.line = line.scrollLeft; } });
     if (quickFind === null) {
-        const chips = el('div', 'cd-chips');
-        for (const { set } of sets) {
-            const chip = button(set.name, () => { quickSet = set.name; for (const node of chips.children) node.setAttribute('aria-pressed', String(node === chip)); grid.scrollTop = 0; fill(); }, 'cd-chip');
-            chip.setAttribute('aria-pressed', String(set.name === quickSet)); chips.append(chip);
+        const tabs = sideways(el('div', 'cd-chips'));
+        for (const group of groups) {
+            const chip = button(group.name, () => { quickSet = group.key; for (const node of tabs.children) node.setAttribute('aria-pressed', String(node === chip)); fill(); line.scrollLeft = 0; quickAt.key = quickSet; quickAt.line = 0; }, 'cd-chip');
+            if (group.icon) chip.prepend(icon(group.icon));
+            chip.setAttribute('aria-pressed', String(group.key === quickSet)); tabs.append(chip);
         }
-        bar.append(chips, iconButton('search', 'QR 검색', () => { quickFind = ''; render(); dialog.querySelector('.cd-quick .cd-search')?.focus(); }));
+        tabs.addEventListener('scroll', () => { if (tabs.isConnected) quickAt.tabs = tabs.scrollLeft; });
+        bar.append(tabs, iconButton('search', 'QR 검색', () => { quickFind = ''; render(); dialog.querySelector('.cd-quick .cd-search')?.focus(); }));
     } else {
         const field = el('label', 'cd-search-field'), input = el('input', 'cd-search'); input.type = 'search'; input.placeholder = 'QR 검색'; input.value = quickFind; input.setAttribute('aria-label', 'QR 검색');
-        input.addEventListener('input', () => { quickFind = input.value; fill(); });
+        input.addEventListener('input', () => { quickFind = input.value; fill(); line.scrollLeft = 0; });
         field.append(icon('search'), input); bar.append(field, iconButton('close', '검색 닫기', () => { quickFind = null; render(); }));
     }
-    fill(); dock.append(bar, grid);
+    // What is running, and the notes, float above the line's right and left ends.
+    dock.sync = () => {
+        const working = space?.running || space?.waiting, was = lift.querySelector('.cd-working');
+        if (working !== (was?.label ?? '') || Boolean(space?.running) !== Boolean(was?.running)) {
+            was?.remove();
+            if (working) {
+                const now = el('div', 'cd-working'); now.label = working; now.running = Boolean(space.running);
+                now.append(el('span', 'cd-spinner'), el('span', 'cd-space-name', working)); if (space.running) now.append(iconButton('stop', '멈추기', () => space.stop()));
+                lift.prepend(now);
+            }
+        }
+        lock();
+    };
+    // Once in the page: back to where the lines were.
+    dock.settle = () => { const { key, line: x, tabs: y } = quickAt, tabs = bar.querySelector('.cd-chips'); if (tabs) tabs.scrollLeft = y; if (key === quickSet && quickFind === null) line.scrollLeft = x; };
+    fill(); lift.append(noteButton()); dock.append(lift, bar, line);
     return dock;
 }
 
@@ -2395,7 +2522,10 @@ function initialize() {
     const queueButtons = measure => { measureNext ||= measure === true; if (buttonsQueued) return; buttonsQueued = true; setTimeout(() => { buttonsQueued = false; addMessageButtons(measureNext); measureNext = false; }, 16); };
     for (const event of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MORE_MESSAGES_LOADED']) on(event, () => queueButtons(false));
     on('CHAT_CHANGED', () => { queueButtons(true); updateWandIcon(); });
-    on('CHARACTER_RENAMED', (from, to) => { if (from && to && from !== to) keptResults.rename(from, to).catch(error => console.warn('[Sideleaf]', error)); });
+    on('CHARACTER_RENAMED', (from, to) => { if (!from || !to || from === to) return;
+        keptResults.rename(from, to).catch(error => console.warn('[Sideleaf]', error));
+        if (readNotes().some(note => note.bot === from)) writeNotes(readNotes().map(note => note.bot === from ? { ...note, bot: to } : note));
+    });
     on('CHAT_RENAMED', data => {
         const [from, to] = [data?.oldFileName, data?.newFileName].map(name => String(name ?? '').replace(/\.jsonl$/, ''));
         if (data?.avatarId && !data.groupId && from && to && from !== to) keptResults.renameChat(data.avatarId, from, to).then(() => { if (kept?.avatar === data.avatarId) kept = null; }, error => console.warn('[Sideleaf]', error));
