@@ -109,8 +109,10 @@ export class QrSpace {
         const head = /<head[^>]*>/i;
         if (!head.test(page)) throw new Error('이 실리태번에서는 QR 공간을 열 수 없습니다.');
         [this.mainWorld, this.mainPersonas] = await Promise.all(['scripts/world-info.js', 'scripts/personas.js'].map(path => import(at(path))));
-        // The server answers nothing else while it gathers these, so they come after the page itself.
-        this.given['/api/settings/get'] = ask('/api/settings/get', { method: 'POST', headers, body: '{}', cache: 'no-cache' }).then(all => this.trim(all));
+        // Where SillyTavern itself reads only the presets and themes in use (it leaves this mark), so does the space;
+        // the whole of them can be tens of megabytes, and the server answers nothing else while it gathers them.
+        const light = '__startupQuickReplyPresets' in globalThis ? { lazyThemes: true, lazyPresets: true } : {};
+        this.given['/api/settings/get'] = ask('/api/settings/get', { method: 'POST', headers, body: JSON.stringify(light), cache: 'no-cache' }).then(all => this.trim(all));
         for (const value of Object.values(this.given)) value.catch?.(() => {});
         this.note();
         if (!this.host?.isConnected) throw new Error('QR 공간이 닫혔습니다.');
