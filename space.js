@@ -1,5 +1,6 @@
 import { copy, follow, guardStorage, guardWindow, usedFiles } from './space-guard.js';
 import { installQrSource } from './qr-source.js';
+import { gatherExtensions, gatherSettings, gatherVersion, openModules } from './space-settings.js';
 
 // The QR space: a second SillyTavern in a frame, opened on any bot's chat. Quick replies, regex, lorebooks,
 // Tavern Helper and message buttons run there exactly as on the main page, but nothing it saves reaches the
@@ -121,19 +122,24 @@ export class QrSpace {
         const ctx = this.context(), headers = ctx.getRequestHeaders();
         const ask = (path, init) => fetch(path, init).then(response => { if (!response.ok) throw new Error(`${path} ${response.status}`); return response.json(); });
         const read = (path, body) => ask(path, { method: 'POST', headers, body: JSON.stringify(body) }).catch(() => undefined);
+        const M = await (this.modules ??= openModules(at));
+        if (this.epoch !== epoch) throw new Error('QR 공간이 닫혔습니다.');
+        this.mainWorld = M.world; this.mainPersonas = M.personas;
         // Where SillyTavern itself reads only the presets and themes in use (it leaves this mark), so does the space;
         // the whole of them can be tens of megabytes, and the server answers nothing else while it gathers them.
-        const light = '__startupQuickReplyPresets' in globalThis ? { lazyThemes: true, lazyPresets: true } : {};
-        const own = Promise.all(['scripts/world-info.js', 'scripts/personas.js'].map(path => import(at(path)))).then(list => { [this.mainWorld, this.mainPersonas] = list; });
-        const settings = Promise.all([ask('/api/settings/get', { method: 'POST', headers, body: JSON.stringify(light), cache: 'no-cache' }), own]).then(([all]) => this.trim(all));
+        const light = '__startupQuickReplyPresets' in globalThis;
+        const here = light ? gatherSettings(M, { themes: [...document.querySelectorAll('#themes option')].map(option => option.value).filter(Boolean), swipes: document.querySelector('#swipes-checkbox')?.checked ?? true }) : null;
+        const settings = here ? this.trim(here.all, here.own)
+            : ask('/api/settings/get', { method: 'POST', headers, body: JSON.stringify(light ? { lazyThemes: true, lazyPresets: true } : {}), cache: 'no-cache' }).then(all => this.trim(all, JSON.parse(all.settings)));
+        const listed = gatherExtensions(M);
         // SillyTavern asks for these one after another while it starts. They are fetched together, ahead of time;
         // what this page already has (token, characters) or the space does not show (recent chats) is not asked for at all.
-        const found = ask('/api/extensions/discover').then(list => this.wanting(list));
+        const found = (listed ? Promise.resolve(listed) : ask('/api/extensions/discover')).then(list => this.wanting(list));
         this.given = {
             '/csrf-token': { token: headers['X-CSRF-Token'] },
-            '/version': ask('/version'),
-            '/api/secrets/read': ask('/api/secrets/read', { method: 'POST', headers, body: '{}' }),
-            '/api/extensions/discover': found,
+            '/version': gatherVersion(M) ?? ask('/version'),
+            '/api/secrets/read': Object.keys(M.secrets.secret_state ?? {}).length ? copy(M.secrets.secret_state) : ask('/api/secrets/read', { method: 'POST', headers, body: '{}' }),
+            '/api/extensions/discover': found.then(list => list.map(({ name, type }) => ({ name, type }))),
             '/api/characters/all': () => copy(this.context().characters).map(character => character.avatar === this.target?.avatar ? { ...character, chat: this.target.chat } : character),
             '/api/chats/recent': [],
             '/api/settings/get': settings,
@@ -147,11 +153,10 @@ export class QrSpace {
         const files = this.files = this.known();
         for (const url of files.texts) fetch(url, { cache: 'force-cache' }).then(async response => { if (response.ok && this.epoch === epoch) this.texts.set(url, URL.createObjectURL(await response.blob())); }).catch(() => {});
         if (!headers['X-CSRF-Token']) delete this.given['/csrf-token'];
-        found.then(list => { for (const { name } of list) this.given[`/scripts/extensions/${name}/manifest.json`] ??= ask(`/scripts/extensions/${name}/manifest.json`); }).catch(() => {});
+        found.then(list => { for (const { name, manifest } of list) this.given[`/scripts/extensions/${name}/manifest.json`] ??= manifest ?? ask(`/scripts/extensions/${name}/manifest.json`); }).catch(() => {});
         const page = await coming;
         const head = /<head[^>]*>/i;
         if (!head.test(page)) throw new Error('이 실리태번에서는 QR 공간을 열 수 없습니다.');
-        await own;
         this.note();
         if (!this.host?.isConnected) throw new Error('QR 공간이 닫혔습니다.');
         const frame = document.createElement('iframe');
@@ -202,12 +207,13 @@ export class QrSpace {
         const off = new Set(this.context().extensionSettings.disabledExtensions || []), idle = this.unneeded();
         return list.filter(({ name }) => !off.has(name) && !idle.has(name.replace(/^third-party\//, '')));
     }
-    trim(all) {
-        const own = JSON.parse(all.settings), ctx = this.context();
+    // `own`: the settings file. Its parts may be the main page's: they are replaced here, never changed.
+    trim(all, own) {
+        const ctx = this.context();
         // The main page's settings as they are now, which may not have been saved yet.
         own.main_api = ctx.mainApi;
         own.user_avatar = this.mainPersonas?.user_avatar ?? own.user_avatar;
-        for (const [key, live] of [['oai_settings', ctx.chatCompletionSettings], ['textgenerationwebui_settings', ctx.textCompletionSettings], ['power_user', ctx.powerUserSettings], ['extension_settings', ctx.extensionSettings]]) if (live) own[key] = JSON.parse(JSON.stringify(live));
+        for (const [key, live] of [['oai_settings', ctx.chatCompletionSettings], ['textgenerationwebui_settings', ctx.textCompletionSettings], ['power_user', ctx.powerUserSettings], ['extension_settings', ctx.extensionSettings]]) if (live ?? own[key]) own[key] = { ...(live ?? own[key]) };
         const ext = own.extension_settings ??= {};
         const named = name => name.startsWith('third-party/') ? name.slice(12) : name;
         const idle = this.unneeded(), names = new Set([...idle].flatMap(name => [name, `third-party/${name}`]));
