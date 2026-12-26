@@ -119,6 +119,7 @@ export class QrSpace {
             if (!response.ok) throw new Error('QR 공간을 열지 못했습니다.');
             return response.text();
         });
+        coming.catch(() => {});
         const ctx = this.context(), headers = ctx.getRequestHeaders();
         const ask = (path, init) => fetch(path, init).then(response => { if (!response.ok) throw new Error(`${path} ${response.status}`); return response.json(); });
         const read = (path, body) => ask(path, { method: 'POST', headers, body: JSON.stringify(body) }).catch(() => undefined);
