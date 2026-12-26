@@ -38,11 +38,12 @@ body:not(.sideleaf-space) dialog.popup[closing] { animation: none !important; }
 .sideleaf-space-star.sideleaf-kept { opacity: 1; color: var(--SmartThemeQuoteColor, currentColor); }
 `;
 
-// Asked for ahead of time: SillyTavern's own files first, then those of the extensions.
+// Asked for ahead of time: SillyTavern's own files first, then those of the extensions, and all of them behind
+// what the main page asks for meanwhile (a bot's chats): the browser sends only a few requests at a time.
 const links = ({ modules, styles }) => {
     const safe = url => url.replace(/&/g, '&amp;').replace(/"/g, '&quot;'), late = url => /^\/scripts\/extensions\/third-party\//.test(url);
-    return [...modules].sort((a, b) => late(a) - late(b)).map(url => `<link rel="modulepreload" href="${safe(url)}"${late(url) ? ' fetchpriority="low"' : ''}>`).join('')
-        + styles.map(url => `<link rel="preload" as="style" href="${safe(url)}">`).join('');
+    return [...modules].sort((a, b) => late(a) - late(b)).map(url => `<link rel="modulepreload" href="${safe(url)}" fetchpriority="low">`).join('')
+        + styles.map(url => `<link rel="preload" as="style" href="${safe(url)}" fetchpriority="low">`).join('');
 };
 // Answers right for the start only: later on these are asked for anew.
 const ONCE = new Set(['/api/secrets/read', '/api/extensions/discover', '/api/backgrounds/all', '/api/backgrounds/folders', '/api/image-metadata/all']);

@@ -53,7 +53,7 @@ export function usedFiles(entries, origin, before, classic) {
         if (responseStatus >= 400) { gone.add(url); continue; }
         // An address with the time in it is never asked for twice.
         if (!isStatic(path) || /\d{9}/.test(query)) continue;
-        if (path.endsWith('.js')) { if ((initiatorType === 'script' || initiatorType === 'link' && had.has(url)) && !classic.has(url)) found.modules.add(url); }
+        if (/\.m?js$/.test(path)) { if ((initiatorType === 'script' || initiatorType === 'link' && had.has(url)) && !classic.has(url)) found.modules.add(url); }
         else if (path.endsWith('.css')) found.styles.add(url);
         else if (initiatorType === 'xmlhttprequest' && /\.(?:html|json)$/.test(path) && !query) found.texts.add(url);
     }
