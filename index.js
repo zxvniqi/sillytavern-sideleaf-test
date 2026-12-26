@@ -590,7 +590,7 @@ function open() {
     if (!made) document.body.append(dialog);
     render(); dialog.showModal();
     // Whoever left off in the QR tab finds the space ready, or on its way.
-    if (context().accountStorage?.getItem('sideleaf.qr') === '1' && currentBot()) spaceFor().open(currentBot());
+    if (context().accountStorage?.getItem('sideleaf.qr') === '1') { if (currentBot()) spaceFor().open(currentBot()); else spaceFor().warm(); }
     watchTheme();
 }
 
@@ -2041,6 +2041,8 @@ function renderSpace(ctx) {
     const bot = shownBot(ctx), locked = isLocked(), controls = el('div', 'cd-controls');
     controls.append(fillTabs(el('nav', 'cd-tabs'), ctx, archiveTotal(ctx), locked));
     if (!bot) {
+        // It starts while a bot is being picked.
+        spaceFor().warm();
         const box = el('div', 'cd-empty'); box.append(icon('bolt'), button('봇 고르기', () => { botsFrom = 'qr'; view = 'bots'; render(); }, 'cd-primary'));
         show(header(ctx, null, locked), controls, box, statusLine()); return;
     }

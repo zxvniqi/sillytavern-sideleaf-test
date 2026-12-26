@@ -38,6 +38,30 @@ export function savedAnswer(url, body, origin) {
     return { ok: true, result: 'ok' };
 }
 
+// SillyTavern's own files. The main page has just checked them with the server, so what the browser kept of
+// them is right for the space too, without asking again for each.
+export const isStatic = path => /^\/(?:scripts|lib|locales|css|webfonts|img)\//.test(path) || path === '/script.js' || path === '/lib.js' || path === '/style.css';
+
+// The files a start of the space used, from its list of requests, for the next start to ask for all at once:
+// `modules`, `styles`, and `texts` (templates). `before`: the list this start began with. `classic`: plain scripts.
+export function usedFiles(entries, origin, before, classic) {
+    const found = { modules: new Set(), styles: new Set(), texts: new Set() }, had = new Set([...before.modules, ...before.styles, ...before.texts]);
+    const gone = new Set();
+    for (const { name, initiatorType, responseStatus } of entries) {
+        if (!name.startsWith(`${origin}/`)) continue;
+        const url = name.slice(origin.length), [path, query = ''] = url.split('?');
+        if (responseStatus >= 400) { gone.add(url); continue; }
+        // An address with the time in it is never asked for twice.
+        if (!isStatic(path) || /\d{9}/.test(query)) continue;
+        if (path.endsWith('.js')) { if ((initiatorType === 'script' || initiatorType === 'link' && had.has(url)) && !classic.has(url)) found.modules.add(url); }
+        else if (path.endsWith('.css')) found.styles.add(url);
+        else if (initiatorType === 'xmlhttprequest' && /\.(?:html|json)$/.test(path) && !query) found.texts.add(url);
+    }
+    // Texts handed over from here never show up as a request.
+    for (const url of before.texts) if (!gone.has(url)) found.texts.add(url);
+    return Object.fromEntries(Object.entries(found).map(([key, set]) => [key, [...set].sort()]));
+}
+
 // Copies the shape and shares the texts: the character list is tens of megabytes of strings.
 export function copy(value) {
     if (Array.isArray(value)) return value.map(copy);
@@ -63,6 +87,7 @@ function merged(old, value) {
 
 // The space's own requests, for one window. `rules`:
 //   answer(path, init) → undefined, or a value/promise to answer with (JSON)
+//   text(path) → an address holding the text of one of SillyTavern's own files, read ahead of time (undefined: ask the server)
 //   served(path, init, text) → the JSON value to hand over for a read whose text is `text` (undefined: as is)
 //   allowed() → whether something that costs money may go out now; spent() is told when one has finished
 //   saving(path, body) → a save was held back
@@ -82,8 +107,10 @@ export function guardWindow(W, rules) {
         const target = new URL(url, origin), own = target.origin === origin, path = target.pathname;
         if (own) {
             const value = rules.answer(path, init);
-            if (value !== undefined) return json(await value);
+            const got = value === undefined ? undefined : await value;
+            if (got !== undefined) return json(got);
         }
+        if (own && !request && (method === 'GET' || method === 'HEAD') && isStatic(path)) return native(input, { ...init, cache: 'force-cache' });
         const kind = classify(url, method, origin);
         if (kind === 'save') { rules.saving(path, init?.body); return real(savedAnswer(url, init?.body, origin)); }
         if (kind === 'cost') {
@@ -108,6 +135,10 @@ export function guardWindow(W, rules) {
             // Held requests become a harmless read, so whoever waits for an answer still gets one.
             if (kind === 'save' || kind === 'cost' && !rules.allowed()) { held.add(this); return open.call(this, 'GET', `${origin}/version`, ...rest); }
             held.delete(this);
+            if (/^GET$/i.test(method) && rules.text) {
+                const target = new URL(String(url), origin), text = target.origin === origin ? rules.text(target.pathname) : undefined;
+                if (text) return open.call(this, method, text, ...rest);
+            }
             return open.call(this, method, url, ...rest);
         };
         xhr.send = function (body) { return send.call(this, held.has(this) ? null : body); };
