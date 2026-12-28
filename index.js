@@ -187,7 +187,7 @@ async function keepResult(bot, message, had, body) {
             return [...before, item];
         });
         if (kept?.avatar === bot.avatar) Object.assign(kept, { status: 'ready', items });
-        rememberCount();
+        countAtLeast(bot.avatar, items.length); rememberCount();
         if (view === 'qr') paintTabs();
         return made;
     } catch (error) { note(error.message, true); throw error; }
@@ -254,6 +254,8 @@ function setCounts(found) {
     for (const [avatar, count] of Object.entries(found)) { if (count) next[avatar] = count; else delete next[avatar]; }
     if (JSON.stringify(next) !== JSON.stringify(counts)) context().accountStorage?.setItem(COUNTS_KEY, JSON.stringify(next));
 }
+// Kept just now, or seen in the open chat: the bot is listed at once. The exact number comes when all its chats are read.
+function countAtLeast(avatar, count) { if (avatar && count > (keptCounts()[avatar] ?? 0)) setCounts({ [avatar]: count }); }
 function rememberCount() {
     const ctx = context(), bot = shownBot(ctx);
     if (!bot || !manyChats(ctx) || others?.key !== othersKey(ctx) || others.status !== 'ready' || kept?.avatar !== bot.avatar || kept.status !== 'ready') return;
@@ -680,7 +682,9 @@ function header(ctx, drawer, locked) {
         } else more.push({ icon: 'edit', name: '편집', run: () => { editMode = true; selected.clear(); render(); } });
     }
     if (drawer || view === 'qr') more.push({ icon: 'settings', name: '설정', run: () => (target ? Promise.resolve() : ensureArchive()).then(settingsScreen, error => note(error.message, true)) });
-    if (more.length && !editMode) {
+    if (more.length === 1 && !editMode && !more[0].value) {
+        const [only] = more, node = iconButton(only.icon, only.name, only.run); node.disabled = locked; actions.append(node);
+    } else if (more.length && !editMode) {
         const node = iconButton('more', '더 보기', () => showMore(more, node)); node.disabled = locked; actions.append(node);
     }
     const dismiss = iconButton('close', '닫기 (Esc)', () => close()); dismiss.disabled = locked;
@@ -1969,6 +1973,46 @@ function renderBots() {
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { botSearch = input.value; botsShown = 60; list.scrollTop = 0; fill(); }, 150); });
     show(bar, controls, list, statusLine()); fillGroups(); fill();
 }
+// ---- The last message of each chat in the list, as it reads on screen ----
+let regexes = null;
+const saids = new Map(); // avatar, chat and time of its last message -> text
+import('../../regex/engine.js').then(module => { regexes = module; }, () => {});
+// Runs the display regexes for a bot whose chat is not open. Panels they draw are left out, and so are macros
+// that would change something in the chat that is.
+function displayed(text, bot, user) {
+    const ctx = context(), own = ctx.characters.find(one => one.avatar === bot.avatar);
+    if (!regexes?.getScriptsByType || ctx.extensionSettings.disabledExtensions?.includes('regex')) return text;
+    const { GLOBAL, PRESET } = regexes.SCRIPT_TYPES, scoped = ctx.extensionSettings.character_allowed_regex?.includes(bot.avatar) ? own?.data?.extensions?.regex_scripts : null;
+    for (const script of [...regexes.getScriptsByType(GLOBAL, { allowedOnly: true }), ...(Array.isArray(scoped) ? scoped : []), ...regexes.getScriptsByType(PRESET, { allowedOnly: true })]) {
+        if (!script?.markdownOnly || script.disabled || !script.placement?.includes(user ? 1 : 2) || Number(script.minDepth) > 0) continue;
+        const to = String(script.replaceString ?? '');
+        try { text = regexes.runRegexScript({ ...script, replaceString: /```|<(?:style|script|details|svg|table)\b/i.test(to) || to.includes('<') && to.length > 300 ? ' ' : to.replace(/\{\{char\}\}/gi, bot.name).replace(/\{\{(?!(?:match|user)\}\})[^{}]*\}\}/gi, '') }, text); } catch { /* a broken script changes nothing */ }
+    }
+    return text;
+}
+const korean = text => (text.match(/[가-힣]/g)?.length ?? 0) > text.replace(/[^\p{L}]/gu, '').length * .3;
+// The list gives the original text only. A translation is in the chat file, read for the cards on screen, two at a time.
+function fillChats(bot, cards, root) {
+    const waiting = []; let working = 0;
+    const next = async () => {
+        while (working < 2 && waiting.length) {
+            const { chat, node } = waiting.shift(); if (!node.isConnected) continue;
+            working++;
+            try {
+                const response = await fetch('/api/chats/get', { method: 'POST', headers: context().getRequestHeaders(), signal: AbortSignal.timeout(30000), body: JSON.stringify({ ch_name: bot.name, avatar_url: bot.avatar, file_name: chat.name }) });
+                const last = response.ok ? (await response.json()).at?.(-1) : null, seen = last?.extra?.display_text;
+                if (last) chat.said = chatText(seen || last.mes, 180, text => displayed(text, bot, last.is_user));
+                if (chat.said) { saids.set(chat.key, chat.said); node.textContent = chat.said; }
+            } catch (error) { console.warn('[Sideleaf] Could not read', chat.name, error); }
+            working--;
+        }
+    };
+    const watch = new IntersectionObserver(entries => {
+        for (const entry of entries) if (entry.isIntersecting) { watch.unobserve(entry.target); waiting.push(cards.get(entry.target)); }
+        next();
+    }, { root });
+    for (const card of cards.keys()) watch.observe(card);
+}
 // A bot with one chat opens at once; with more, its chats are shown to pick from.
 async function pickBot(bot, node) {
     if (node.getAttribute('aria-busy') === 'true') return;
@@ -1984,16 +2028,20 @@ async function pickBot(bot, node) {
     }
     const pick = chat => { closeSheet(); choose({ avatar: bot.avatar, name: bot.name, chat: chat.name }, true); };
     if (chats.length < 2) { if (chats.length) pick(chats[0]); else choose(plain); return; }
-    const shown = shownBot(), cards = chats.map(chat => {
+    const shown = shownBot(), unread = new Map(), open = currentBot(), cards = chats.map(chat => {
         const card = button('', () => pick(chat), 'cd-jump-item cd-chat-card');
-        const said = chatText(chat.text), day = chat.at ? new Date(chat.at).toLocaleDateString('ko-KR', { ...(new Date(chat.at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }), month: 'long', day: 'numeric' }) : '';
-        if (said) card.append(el('span', 'cd-chat-said', said));
-        card.append(el('span', 'cd-chat-file', chat.name), el('span', 'cd-card-meta', [day, chat.count === null ? '' : `메시지 ${chat.count}개`].filter(Boolean).join(' · ')));
+        chat.key = JSON.stringify([bot.avatar, chat.name, chat.at]);
+        const live = open?.avatar === bot.avatar && open.chat === chat.name ? context().chat?.at(-1) : null;
+        const said = live ? chatText(live.extra?.display_text || live.mes, 180, text => displayed(text, bot, live.is_user)) : saids.get(chat.key) ?? chatText(chat.text, 180, text => displayed(text, bot, false)), day = chat.at ? new Date(chat.at).toLocaleDateString('ko-KR', { ...(new Date(chat.at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }), month: 'long', day: 'numeric' }) : '';
+        card.append(el('strong', 'cd-chat-name', chat.name));
+        if (said) { const node = el('span', 'cd-chat-said', said); card.append(node); if (!live && !saids.has(chat.key) && !korean(said)) unread.set(card, { chat, node }); }
+        card.append(el('span', 'cd-card-meta', [day, chat.count === null ? '' : `메시지 ${chat.count}개`].filter(Boolean).join(' · ')));
         if (shown?.avatar === bot.avatar && shown.chat === chat.name) card.setAttribute('aria-current', 'true');
         return card;
     });
     if (plain && botsFrom === 'archive') cards.unshift(button('모든 채팅', () => { closeSheet(); choose(plain); }, 'cd-labelled cd-chat-every'));
     fillSheet(`${bot.name} 채팅 고르기`, [avatarOf(bot), el('strong', 'cd-sheet-title', bot.name), iconButton('close', '닫기', closeSheet)], cards);
+    if (unread.size) fillChats(bot, unread, sheet.box.querySelector('.cd-sheet-body'));
 }
 
 // ---- QR notes ----
@@ -2602,6 +2650,7 @@ function updateWandIcon() {
     const entry = document.getElementById('sideleaf-wand'), glyph = entry?.querySelector('.extensionsMenuExtensionButton');
     if (!glyph) return;
     const ctx = context(), count = storedCount(ctx) + otherCount(ctx);
+    countAtLeast(currentBot(ctx)?.avatar, storedCount(ctx));
     entry.classList.toggle('sideleaf-new', Boolean(arrived)); document.getElementById('extensionsMenuButton')?.classList.toggle('sideleaf-new', Boolean(arrived));
     // SillyTavern bundles only the solid icon font, so the empty star is the solid one drawn as an outline.
     glyph.classList.toggle('sideleaf-empty-star', count === 0);

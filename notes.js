@@ -21,13 +21,15 @@ export function notePrompts(notes, avatar) {
 
 // The last message of a chat as a few plain words, to tell chats apart: without the AI's thinking, folded
 // parts, code, and blocks in tags of the card's own (a status window), unless nothing else is there.
-export function chatText(raw, limit = 180) {
+// show(text): the text as display regexes leave it.
+export function chatText(raw, limit = 180, show = null) {
     const plain = text => text.replace(/<[^>]*>/g, ' ').replace(/^[ \t]*(?:#{1,6}|>|[-*+])[ \t]+/gm, '').replace(/[*~`]+/g, '').replace(/\s+/g, ' ').trim();
-    const story = String(raw ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    const cut = text => text.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
         .replace(/<(think(?:ing)?|reasoning|style|script|details|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ').replace(/```[\s\S]*?(?:```|$)/g, ' ');
     const html = /^(?:a|b|i|u|s|p|em|strong|span|div|font|center|small|big|sub|sup|mark|q|blockquote|ul|ol|li|h[1-6]|section|article|table|tbody|thead|tr|td|th|ruby|rt|rb|del|ins|main|header|footer|label)$/i;
-    const bare = story.replace(/<([A-Za-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/g, (all, tag) => html.test(tag) ? all : ' ');
-    return [bare, story, String(raw ?? '')].map(plain).find(text => text.length >= 12)?.slice(0, limit) ?? plain(story).slice(0, limit);
+    const own = text => text.replace(/<([A-Za-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/g, (all, tag) => html.test(tag) ? all : ' ');
+    const story = cut(String(raw ?? '')), bare = own(story);
+    return [...(show ? [own(cut(show(bare)))] : []), bare, story, String(raw ?? '')].map(plain).find(text => text.length >= 12)?.slice(0, limit) ?? plain(story).slice(0, limit);
 }
 // SillyTavern writes either an ISO time or "August 5, 2026 11:41pm".
 export const chatTime = value => Date.parse(value) || Date.parse(String(value ?? '').replace(/(\d)\s*([ap]m)\b/i, '$1 $2')) || Number(value) || 0;

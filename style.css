@@ -471,8 +471,8 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-persona-list .cd-brand-text { flex: 1; min-width: 0; }
 #sideleaf-dialog .cd-sheet-empty { padding: 18px 0; text-align: center; }
 #sideleaf-dialog .cd-chat-card { gap: 4px; padding: 11px 13px; border-radius: 12px; background: var(--sl-soft); }
-#sideleaf-dialog .cd-chat-said { line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-#sideleaf-dialog .cd-chat-file { font-size: .86em; color: var(--sl-muted); overflow-wrap: anywhere; }
+#sideleaf-dialog .cd-chat-said { font-size: .9em; line-height: 1.5; color: var(--sl-muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+#sideleaf-dialog .cd-chat-card .cd-chat-name { font-size: 1.08em; font-weight: 700; line-height: 1.4; }
 #sideleaf-dialog .cd-note { display: flex; align-items: center; gap: 10px; padding: 4px 12px 4px 4px; border-radius: 13px; background: var(--sl-soft); }
 #sideleaf-dialog .cd-note-main { flex: 1; min-width: 0; height: auto; flex-direction: column; align-items: flex-start; gap: 3px; padding: 9px; font-size: 1em; white-space: normal; text-align: start; }
 #sideleaf-dialog .cd-note-head { display: flex; align-items: baseline; gap: 8px; }
