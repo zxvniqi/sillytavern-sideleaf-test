@@ -24,6 +24,10 @@ const FILES = 'sideleaf.spaceFiles';
 // Running totals kept in browser storage that a run in the space should add to.
 const SHARED_STORAGE = key => key.startsWith('gemini_cost_');
 
+// Classes on the page that say how a chat looks; a theme brings its own set of them.
+const LOOKS = ['bubblechat', 'documentstyle', 'no-blur', 'noShadows', 'reduced-motion', 'big-avatars', 'square-avatars', 'rounded-avatars',
+    'no-timer', 'no-timestamps', 'no-modelIcons', 'no-tokenCount', 'no-mesIDDisplay', 'expandMessageActions'];
+
 // Only the results show: the chat before them, and the bars, panels and input around them belong to the main page.
 const STYLE = `
 #top-bar, #top-settings-holder, #form_sheld, #left-nav-panel, #right-nav-panel, #expression-wrapper, #visual-novel-wrapper, #loader, #preloader,
@@ -178,7 +182,8 @@ export class QrSpace {
         [this.core, this.world, this.personas, this.qr, this.commands, this.openai, this.secrets] = await this.inside(Promise.all(
             ['script.js', 'scripts/world-info.js', 'scripts/personas.js', 'scripts/extensions/quick-reply/src/QuickReplySet.js', 'scripts/slash-commands.js', 'scripts/openai.js', 'scripts/secrets.js']
                 .map(path => path.includes('/quick-reply/') && !this.quick ? null : W.eval(`import(${JSON.stringify(at(path))})`))));
-        this.dress(); this.watch();
+        // The theme helpers that fill in a theme's own values are not loaded here.
+        this.paint(); this.dress(); this.watch();
     }
     // The files SillyTavern and the extensions will ask for one by one, known from the last start. The first time,
     // the main page tells the first file of each extension.
@@ -814,12 +819,17 @@ export class QrSpace {
         };
         D.addEventListener('click', act, true); D.addEventListener('keydown', act, true);
     }
-    // The theme may have been changed on the main page while the frame was away.
+    // The look comes from the main page: at the start, and again when its theme may have changed.
     paint() {
         if (!this.alive || !this.window?.document?.body) return;
         const D = this.window.document, theme = document.getElementById('custom-style'), mine = D.getElementById('custom-style');
         if (theme && mine && mine.textContent !== theme.textContent) mine.textContent = theme.textContent;
-        for (const name of document.documentElement.style) if (name.startsWith('--')) D.documentElement.style.setProperty(name, document.documentElement.style.getPropertyValue(name));
+        const from = document.documentElement.style, to = D.documentElement.style, names = [...from].filter(name => name.startsWith('--'));
+        // Values the last theme set and this one does not are taken back.
+        for (const name of this.painted || []) if (!names.includes(name)) to.removeProperty(name);
+        for (const name of names) to.setProperty(name, from.getPropertyValue(name));
+        this.painted = names;
+        for (const name of LOOKS) D.body.classList.toggle(name, document.body.classList.contains(name));
     }
     watch() {
         // Several of these come together; the messages are gone through once for all of them.

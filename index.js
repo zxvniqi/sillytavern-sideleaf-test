@@ -1165,6 +1165,10 @@ function measureChatStyles() {
         probe.setAttribute('is_user', 'false'); probe.setAttribute('aria-hidden', 'true'); probe.style.display = 'none';
         block.append(text); probe.append(block); chat.prepend(probe); // first, so `:last-child` rules stay put
     }
+    // Themes that draw a bubble around each paragraph hang its tail on a text box as wide as the bubble.
+    const clear = node => { const style = getComputedStyle(node); return style.backgroundImage === 'none' && /^(?:transparent|rgba\(.*,\s*0\))$/.test(style.backgroundColor); };
+    const line = chat.querySelector('.mes[is_user="true"] .mes_text > p') || text.querySelector(':scope > p');
+    const bubbles = Boolean(line) && !clear(line) && clear(line.parentElement);
     let base;
     try {
         const computed = getComputedStyle(text);
@@ -1176,10 +1180,11 @@ function measureChatStyles() {
     const sheets = pageSheets();
     const signature = `${sheets.length}|${sheets.reduce((sum, [, rules]) => sum + rules.length, 0)}|${document.getElementById('custom-style')?.textContent.length ?? ''}`;
     const rules = mirror?.signature === signature && mirror.style.isConnected ? null : sheets.flatMap(([, list]) => [...list].flatMap(rule => [mirrorRule(rule)].flat().filter(Boolean)));
-    return { base, signature, rules };
+    return { base, signature, rules, bubbles };
 }
 function applyChatStyles(measured) {
     if (!measured) return;
+    dialog.classList.toggle('cd-bubbles', measured.bubbles);
     if (measured.rules) {
         mirror?.style.remove();
         const style = el('style'); style.id = 'sideleaf-chat-style'; document.head.append(style);
@@ -2508,12 +2513,22 @@ function chatAppearance(settle = false) {
     // colour then decides: a light page behind dark text and the other way round, so it always reads, with
     // the theme's own see-through colours over it as long as it still does.
     const opaque = color && !/^(?:transparent|rgba\(.*,\s*0(?:\.\d+)?\))$/.test(color);
-    const readable = opaque && contrast(color, text.color) >= 3;
+    // A page its own text reads on is kept, even when the messages on it use a faint colour.
+    const own = getComputedStyle(document.body).color;
+    const readable = opaque && Math.max(contrast(color, text.color), contrast(color, own)) >= 3;
     if (!readable) {
         color = luminance(text.color) < 0.35 ? 'rgb(245, 242, 236)' : 'rgb(31, 32, 39)';
         const tinted = tints.filter(tint => tint.startsWith('rgba(')).reduce(blended, color);
         if (contrast(tinted, text.color) >= 3) color = tinted;
         layers.length = 0; // the translucent layers were part of what made it unreadable
+    }
+    // Themes that colour only the bubbles leave the text around them faint, and 별지 draws its smaller texts
+    // fainter still: the page's own text colour then, or the same one moved away from the page until it reads.
+    if (contrast(color, text.color) < 7) {
+        const end = luminance(color) < 0.18 ? 'rgba(255, 255, 255, ' : 'rgba(0, 0, 0, ';
+        let ink = contrast(color, own) > contrast(color, text.color) ? own : text.color;
+        for (let step = 1; step <= 20 && contrast(color, ink) < 7; step++) ink = blended(ink, `${end}0.1)`);
+        out['--sl-chat-color'] = ink;
     }
     out['--sl-base'] = color;
     out['--sl-layers'] = layers.length ? layers.join(',') : 'none';
