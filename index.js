@@ -2026,10 +2026,26 @@ function spaceTools(bot, locked) {
     return out;
 }
 function showPersona(persona, near) {
-    const card = el('div', 'cd-persona-card'), names = el('span', 'cd-brand-text');
-    names.append(el('strong', '', persona.name)); if (PERSONA_FROM[persona.how]) names.append(el('span', 'cd-subtitle', PERSONA_FROM[persona.how]));
-    card.append(personaImage(persona.avatar), names);
-    fillSheet('페르소나', [el('strong', 'cd-sheet-title', '페르소나')], [card], null, near);
+    const ctx = context(), power = ctx.powerUserSettings, bot = shownBot(), tied = avatar => Boolean(power.persona_descriptions?.[avatar]?.connections?.some(one => one.id === bot?.avatar));
+    const all = Object.entries(power.personas ?? {}).map(([avatar, name]) => ({ avatar, name: String(name || avatar), title: power.persona_descriptions?.[avatar]?.title || '' }));
+    all.sort((a, b) => Number(b.avatar === persona.avatar) - Number(a.avatar === persona.avatar) || Number(tied(b.avatar)) - Number(tied(a.avatar)) || a.name.localeCompare(b.name));
+    const list = el('div', 'cd-persona-list'), field = el('label', 'cd-search-field'), input = el('input', 'cd-search');
+    input.type = 'search'; input.placeholder = '페르소나 검색'; input.setAttribute('aria-label', '페르소나 검색'); field.append(icon('search'), input);
+    const row = ({ avatar, name, title }) => {
+        const now = avatar === persona.avatar, node = button('', () => {
+            closeSheet();
+            if (!now) space?.pickPersona(avatar).catch(error => { console.error('[Sideleaf]', error); note(error.message, true); });
+        }, 'cd-profile'), names = el('span', 'cd-brand-text'), image = personaImage(avatar), under = now && PERSONA_FROM[persona.how] || (tied(avatar) ? PERSONA_FROM.bot : title);
+        image.loading = 'lazy'; names.append(el('span', '', name)); if (under) names.append(el('span', 'cd-subtitle', under));
+        node.append(image, names); if (now) node.append(icon('check'));
+        node.setAttribute('aria-pressed', String(now)); node.disabled = !now && Boolean(space?.running || space?.waiting); return node;
+    };
+    const fill = () => {
+        const query = input.value.trim().toLocaleLowerCase(), found = all.filter(one => `${one.name} ${one.title}`.toLocaleLowerCase().includes(query));
+        list.replaceChildren(...found.length ? found.map(row) : [el('p', 'cd-hint cd-sheet-empty', '찾는 페르소나가 없습니다.')]);
+    };
+    input.addEventListener('input', fill); fill();
+    fillSheet('페르소나', [all.length > 8 ? field : el('strong', 'cd-sheet-title', '페르소나')], [list], null, near);
 }
 function listProfiles(near) {
     const now = pickedProfile(), rows = [{ id: '', name: '본 채팅과 같게' }, ...profiles()].map(({ id, name }) => {
@@ -2105,6 +2121,8 @@ function renderSpace(ctx) {
         else box.append(el('span', 'cd-spinner'), el('p', '', mine.running ? `${mine.target?.name ?? ''} QR이 끝나면 엽니다` : 'QR 공간 여는 중'));
         parts.push(box);
     }
+    // A popup in the space lies over everything here: the dock makes way for it.
+    dialog.classList.toggle('cd-asking', ready && mine.asking);
     // The dock stays in place while its quick replies are the same: a line being swiped goes on moving, and
     // a search being typed keeps its field.
     const old = dialog.querySelector('.cd-quick'), groups = quickGroups(bot), sign = JSON.stringify([bot.avatar, quickFind === null, groups.map(group => [group.key, group.list.map(({ qr }) => [qr.id, qr.label, qr.icon, qr.showLabel])])]);

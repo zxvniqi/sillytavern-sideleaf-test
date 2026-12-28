@@ -59,6 +59,8 @@ export class QrSpace {
     constructor({ context, changed, star, notes, profile, touched }) {
         this.context = context; this.changed = changed; this.star = star; this.notes = notes; this.profile = profile; this.touched = touched;
         this.applied = ''; this.keys = {}; this.fitting = false; this.room = 0;
+        // worn: the persona picked here for a chat. asking: a popup is open in the frame.
+        this.worn = new Map(); this.asking = false;
         this.host = null; this.frame = null; this.target = null; this.state = 'off'; this.error = '';
         this.running = null; this.waiting = null; this.tap = { from: 0, until: 0 }; this.reads = 0;
         this.old = new WeakSet(); this.tail = Promise.resolve(); this.opening = null;
@@ -390,7 +392,7 @@ export class QrSpace {
         if (this.mine.length && !this.inner.chat.some(message => message?.extra?.sideleafSpace)) await this.inside(opened);
         await this.adopt();
         this.set('ready'); this.mark();
-        this.settling = this.emitted.then(() => this.adapt()).catch(error => console.warn('[Sideleaf] QR space', error)).then(() => this.settle());
+        this.settling = this.emitted.then(() => this.wear()).then(() => this.adapt()).catch(error => console.warn('[Sideleaf] QR space', error)).then(() => this.settle());
     }
     // SillyTavern is up. Listeners made only now missed a chat that is already open.
     catchUp(bus, types) {
@@ -569,6 +571,24 @@ export class QrSpace {
             return { avatar, name: power.personas?.[avatar] || inner.name1, how };
         } catch { return null; }
     }
+    // Another persona for this chat, in the space only.
+    pickPersona(avatar) {
+        if (!this.alive || this.state !== 'ready' || this.running || this.waiting) return Promise.resolve();
+        this.worn.set(targetKey(this.target), avatar);
+        return this.queue(async () => {
+            await this.inside(this.settling);
+            if (this.state !== 'ready') return;
+            if (this.sync()) { await this.reload(); await this.inside(this.settling); }
+            if (await this.inside(this.wear())) { this.settled = false; this.settling = this.settle(); this.changed(); }
+        });
+    }
+    // SillyTavern goes back to the persona tied to a chat whenever it opens one.
+    async wear() {
+        const avatar = this.worn.get(targetKey(this.target));
+        if (!avatar || avatar === this.personas.user_avatar || !this.inner.powerUserSettings.personas?.[avatar]) return false;
+        await this.personas.setUserAvatar(avatar, { toastPersonaNameChange: false });
+        return true;
+    }
     // Room at the end of the results for what covers them.
     pad(height = this.room) {
         this.room = height;
@@ -653,7 +673,8 @@ export class QrSpace {
                 if (!this.showing(target)) throw new Error('채팅이 바뀌었습니다. 다시 눌러주세요.');
                 if (!this.there()) await this.show(target).catch(error => { if (this.state !== 'error') this.fail(error); throw error; });
                 await this.inside(this.settling); await this.refresh(); await this.inside(this.settling);
-                if (await this.inside(this.adapt())) await this.inside(this.settling = this.settle());
+                const worn = await this.inside(this.wear());
+                if (await this.inside(this.adapt()) || worn) await this.inside(this.settling = this.settle());
                 const absent = this.follow(quick.set.constructor.list ?? [quick.set]);
                 const set = this.qr.QuickReplySet.list.find(entry => entry.name === quick.set.name);
                 const mine = set?.qrList.find(entry => entry.id === quick.qr.id) ?? set?.qrList.find(entry => entry.label === quick.qr.label);
@@ -718,6 +739,11 @@ export class QrSpace {
         this.source = installQrSource(() => this.inner, { doc: D, active: () => Boolean(this.running) });
         const observer = new W.MutationObserver(() => this.mark());
         observer.observe(D.getElementById('chat'), { childList: true });
+        // A popup needs the place of what floats over the frame.
+        new W.MutationObserver(() => {
+            const asking = [...D.querySelectorAll('dialog[open]')].some(node => node.matches(':modal') && !node.hasAttribute('closing'));
+            if (asking !== this.asking) { this.asking = asking; this.changed(); }
+        }).observe(D.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'closing'] });
         const act = event => {
             const star = event.target instanceof W.Element ? event.target.closest('.sideleaf-space-star') : null;
             if (!star || event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
@@ -813,7 +839,7 @@ export class QrSpace {
         const frame = this.frame; this.frame = null; this.state = 'off';
         this.running = null; this.place = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
         this.release?.(); this.release = null;
-        this.up = false; this.heard = null; this.emitted = null; this.applied = ''; this.keys = {}; this.fitting = false;
+        this.up = false; this.heard = null; this.emitted = null; this.applied = ''; this.keys = {}; this.fitting = false; this.asking = false;
         for (const url of this.texts.values()) URL.revokeObjectURL(url);
         this.texts.clear();
         frame?.remove();

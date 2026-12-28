@@ -435,8 +435,11 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-profile > span { min-width: 0; }
 #sideleaf-dialog .cd-profile[aria-pressed="true"] { font-weight: 700; }
 #sideleaf-dialog .cd-profile .cd-icon { color: var(--sl-ink); }
-#sideleaf-dialog .cd-persona-card { display: flex; align-items: center; gap: 12px; padding: 6px 8px 8px; }
-#sideleaf-dialog .cd-persona-card .cd-avatar { width: 48px; height: 48px; flex-basis: 48px; }
+#sideleaf-dialog .cd-box .cd-sheet-head:has(> .cd-search-field) { padding: 8px 8px 4px; }
+#sideleaf-dialog .cd-box .cd-sheet-head > .cd-search-field { flex: 1; }
+#sideleaf-dialog .cd-persona-list { display: flex; flex-direction: column; }
+#sideleaf-dialog .cd-persona-list .cd-profile { justify-content: flex-start; gap: 11px; min-height: 50px; }
+#sideleaf-dialog .cd-persona-list .cd-brand-text { flex: 1; min-width: 0; }
 #sideleaf-dialog .cd-persona .cd-avatar { width: 28px; height: 28px; flex-basis: 28px; }
 #sideleaf-dialog .cd-plug.cd-on { color: var(--sl-ink); background: var(--sl-tint); }
 #sideleaf-dialog .cd-plug .cd-spinner { width: 16px; height: 16px; border-width: 2px; }
@@ -466,7 +469,7 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-space-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Only the handle takes room; the rest unfolds upwards over the results. */
 #sideleaf-dialog .cd-quick { position: relative; flex-shrink: 0; height: calc(25px + env(safe-area-inset-bottom)); }
-#sideleaf-dialog .cd-quick-panel { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--sl-line); background: var(--sl-base, #1f2027); touch-action: pan-x; }
+#sideleaf-dialog .cd-quick-panel { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; padding-bottom: env(safe-area-inset-bottom); background: var(--sl-base, #1f2027); touch-action: pan-x; }
 #sideleaf-dialog .cd-handle { appearance: none; display: flex; align-items: center; justify-content: center; width: 100%; height: 24px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; cursor: pointer; touch-action: none; }
 #sideleaf-dialog .cd-handle::before { content: ""; width: 40px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--sl-fg) 32%, transparent); }
 #sideleaf-dialog .cd-quick-fold { display: grid; grid-template-rows: 0fr; overflow: hidden; transition: grid-template-rows .18s ease-out; }
@@ -481,7 +484,9 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 /* Above the dock, over the end of the results: what is running on the left, the notes on the right. */
 #sideleaf-dialog .cd-lift { position: absolute; z-index: 1; left: 14px; right: 14px; bottom: calc(100% + 10px); display: flex; align-items: center; gap: 10px; pointer-events: none; }
 #sideleaf-dialog .cd-lift > * { pointer-events: auto; background: color-mix(in srgb, var(--sl-base, #1f2027) 90%, var(--sl-fg)); border: 1px solid var(--sl-line); border-radius: 22px; box-shadow: 0 3px 12px #0002; }
-#sideleaf-dialog .cd-note-button { flex-shrink: 0; min-width: 44px; min-height: 44px; margin-left: auto; padding: 0 12px; }
+#sideleaf-dialog.cd-asking .cd-quick { height: 0; visibility: hidden; }
+#sideleaf-dialog .cd-note-button { position: relative; flex-shrink: 0; width: 44px; height: 44px; min-height: 44px; margin-left: auto; padding: 0; }
+#sideleaf-dialog .cd-note-button .cd-count { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; color: var(--sl-base, #1f2027); background: var(--sl-ink); }
 #sideleaf-dialog .cd-note-button:hover:not(:disabled) { background: color-mix(in srgb, var(--sl-base, #1f2027) 84%, var(--sl-fg)); }
 #sideleaf-dialog .cd-working { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 44px; padding: 0 14px; font-size: .88em; }
 #sideleaf-dialog .cd-working:has(.cd-button) { padding-right: 4px; }
