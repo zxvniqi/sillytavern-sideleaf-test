@@ -68,6 +68,7 @@ export class QrSpace {
         this.up = false; this.heard = null; this.emitted = null; this.release = null; this.files = null; this.texts = new Map();
         try { this.results = new Map(JSON.parse(sessionStorage.getItem('sideleaf.space') || '[]')); } catch { /* start empty */ }
     }
+    get quick() { return !this.context().extensionSettings.disabledExtensions?.includes('quick-reply'); }
     get alive() { return Boolean(this.frame); }
     get window() { return this.frame?.contentWindow; }
     get inner() { return this.window.SillyTavern.getContext(); }
@@ -127,7 +128,7 @@ export class QrSpace {
         const ctx = this.context(), headers = ctx.getRequestHeaders();
         const ask = (path, init) => fetch(path, init).then(response => { if (!response.ok) throw new Error(`${path} ${response.status}`); return response.json(); });
         const read = (path, body) => ask(path, { method: 'POST', headers, body: JSON.stringify(body) }).catch(() => undefined);
-        const M = await (this.modules ??= openModules(at));
+        const M = await (this.modules ??= openModules(at, this.quick));
         if (this.epoch !== epoch) throw new Error('QR 공간이 닫혔습니다.');
         this.mainWorld = M.world; this.mainPersonas = M.personas;
         // Where SillyTavern itself reads only the presets and themes in use (it leaves this mark), so does the space;
@@ -176,7 +177,7 @@ export class QrSpace {
         const W = this.window;
         [this.core, this.world, this.personas, this.qr, this.commands, this.openai, this.secrets] = await this.inside(Promise.all(
             ['script.js', 'scripts/world-info.js', 'scripts/personas.js', 'scripts/extensions/quick-reply/src/QuickReplySet.js', 'scripts/slash-commands.js', 'scripts/openai.js', 'scripts/secrets.js']
-                .map(path => W.eval(`import(${JSON.stringify(at(path))})`))));
+                .map(path => path.includes('/quick-reply/') && !this.quick ? null : W.eval(`import(${JSON.stringify(at(path))})`))));
         this.dress(); this.watch();
     }
     // The files SillyTavern and the extensions will ask for one by one, known from the last start. The first time,
@@ -519,9 +520,9 @@ export class QrSpace {
         if (!base) { this.based(''); this.flip(toggles); this.applied = sign; return true; }
         this.fitting = true; this.changed();
         try {
-            if (profile && !await this.connect(profile, epoch)) return false;
             // Until all of it is in place, the next run starts over from the main page's settings.
             this.applied = '?';
+            if (profile && !await this.connect(profile, epoch)) return false;
             if (preset) await this.inside(this.prompt(preset, text));
             this.based(base); this.flip(toggles);
             this.applied = sign;
@@ -543,7 +544,7 @@ export class QrSpace {
         for (const since = Date.now(); this.inner.onlineStatus === 'no_connection' && Date.now() - since < 8_000;) { await wait(100); if (this.epoch !== epoch) return false; }
         // SillyTavern settles for a name that looks alike when it does not find the model.
         const model = profile.mode === 'cc' && this.inner.mainApi === 'openai' ? this.openai.getChatCompletionModel?.() : '';
-        if (profile.model && model && model !== profile.model) throw new Error("QR 공간에서 " + profile.model + " 모델을 찾지 못했습니다.");
+        if (profile.model && model && model !== profile.model) throw new Error(`QR 공간에서 ${profile.model} 모델을 찾지 못했습니다.`);
         return true;
     }
     // The order and switches of the prompt's parts before any was switched here.
@@ -709,9 +710,11 @@ export class QrSpace {
             const mine = this.inner.characters[this.inner.characterId];
             Object.assign(mine, copy(fresh), { chat }); this.card = JSON.stringify(fresh); again = true;
         }
-        const response = await fetch('/api/chats/get', { method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ch_name: name, file_name: chat, avatar_url: avatar }) });
-        const text = response.ok ? await response.text() : null;
-        if (text !== null && text !== this.raw) again = true;
+        // Opened again anyway, the chat is read then.
+        if (!again) {
+            const response = await fetch('/api/chats/get', { method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ch_name: name, file_name: chat, avatar_url: avatar }) });
+            again = response.ok && await response.text() !== this.raw;
+        }
         if (again) await this.reload();
     }
 
@@ -819,7 +822,9 @@ export class QrSpace {
         for (const name of document.documentElement.style) if (name.startsWith('--')) D.documentElement.style.setProperty(name, document.documentElement.style.getPropertyValue(name));
     }
     watch() {
-        const { eventSource, eventTypes } = this.inner, later = () => { this.collect(); this.mark(); this.changed(); };
+        // Several of these come together; the messages are gone through once for all of them.
+        let queued = false;
+        const { eventSource, eventTypes } = this.inner, later = () => { queued = false; this.collect(); this.mark(); this.changed(); };
         // Also for a swipe, or whatever else in the frame asks the AI for an answer.
         eventSource.on(eventTypes.GENERATION_STARTED, () => this.addNotes());
         for (const name of ['CHAT_COMPLETION_SETTINGS_READY', 'TEXT_COMPLETION_SETTINGS_READY']) if (eventTypes[name]) eventSource.on(eventTypes[name], data => this.sign(data));
@@ -827,7 +832,7 @@ export class QrSpace {
         // Read again by something in the frame: its messages are new objects.
         eventSource.on(eventTypes.CHAT_CHANGED, async () => { if (this.state === 'ready' && !this.reloading && this.there()) { await this.adopt(); later(); } });
         for (const name of ['MESSAGE_DELETED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED']) {
-            if (eventTypes[name]) eventSource.on(eventTypes[name], () => setTimeout(later, 0));
+            if (eventTypes[name]) eventSource.on(eventTypes[name], () => { if (!queued) { queued = true; setTimeout(later, 0); } });
         }
     }
     mark() {

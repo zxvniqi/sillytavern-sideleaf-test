@@ -21,6 +21,18 @@ const isGenerating = () => {
 // Everything 별지 needs from the host. If any is missing, it stays read-only and touches no data.
 const REQUIRED = ['saveChat', 'getRequestHeaders', 'printMessages', 'eventSource', 'eventTypes'];
 const missingFeatures = () => REQUIRED.filter(name => !context()?.[name]);
+// What 별지 remembers for the person. Builds without account storage keep it in the browser.
+const prefs = {
+    get: key => { try { return (context().accountStorage ?? localStorage).getItem(key); } catch { return null; } },
+    set: (key, value) => { try { (context().accountStorage ?? localStorage).setItem(key, value); } catch (error) { console.warn('[Sideleaf]', error); } },
+    // A list or an object; `empty` when there is none, or something else.
+    read(key, empty) { try { const value = JSON.parse(this.get(key)); return value && typeof value === 'object' && Array.isArray(value) === Array.isArray(empty) ? value : empty; } catch { return empty; } },
+    write(key, value) { this.set(key, JSON.stringify(value)); },
+};
+const canAsk = ctx => typeof ctx.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined;
+// A yes or no question, in SillyTavern's own popup where there is one.
+async function confirmed(text) { const ctx = context(); return canAsk(ctx) ? Boolean(await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM)) : globalThis.confirm(text); }
+const extensionOff = name => Boolean(context().extensionSettings?.disabledExtensions?.includes(name));
 let dialog;
 let busy = false;
 let view = 'archive';
@@ -135,7 +147,7 @@ function selectControl(iconName, label, options, value, onChange, className = ''
     return wrap;
 }
 function setSort(value) {
-    sortMode = value; context().accountStorage?.setItem('sideleaf.sort', value); page = 0; render();
+    sortMode = value; prefs.set('sideleaf.sort', value); page = 0; render();
 }
 function archiveItems() {
     return orderedItems(currentDrawer(), sortMode).map(item => ({...item,key:item.id,index:item.originalIndex}));
@@ -248,11 +260,11 @@ async function commitElsewhere(kind, edit) {
 }
 // How many each bot keeps, as last seen; shown in the list of bots.
 const COUNTS_KEY = 'sideleaf.counts';
-function keptCounts() { try { return JSON.parse(context().accountStorage?.getItem(COUNTS_KEY) || '{}') || {}; } catch { return {}; } }
+const keptCounts = () => prefs.read(COUNTS_KEY, {});
 function setCounts(found) {
     const counts = keptCounts(), next = { ...counts };
     for (const [avatar, count] of Object.entries(found)) { if (count) next[avatar] = count; else delete next[avatar]; }
-    if (JSON.stringify(next) !== JSON.stringify(counts)) context().accountStorage?.setItem(COUNTS_KEY, JSON.stringify(next));
+    if (JSON.stringify(next) !== JSON.stringify(counts)) prefs.write(COUNTS_KEY, next);
 }
 // Kept just now, or seen in the open chat: the bot is listed at once. The exact number comes when all its chats are read.
 function countAtLeast(avatar, count) { if (avatar && count > (keptCounts()[avatar] ?? 0)) setCounts({ [avatar]: count }); }
@@ -555,7 +567,7 @@ async function finishSave() {
         busy = false;
         if (!['edit', 'order', 'folder', 'swipe'].includes(operation.kind)) page = 0;
         if (view !== 'qr') view = 'archive';
-        if (operation.kind === 'order') { sortMode = 'manual'; context().accountStorage?.setItem('sideleaf.sort', sortMode); }
+        if (operation.kind === 'order') { sortMode = 'manual'; prefs.set('sideleaf.sort', sortMode); }
         const target = readerReturn && archiveItems().find(x => x.key === readerReturn);
         readerReturn = null;
         if (target) showReader(target); else render();
@@ -608,8 +620,8 @@ function open() {
     }
     openedChat = chatIdentity(context());
     view = 'archive'; page = 0; selected.clear(); search = ''; editMode = false; folderView = 'all'; chatView = 'all'; others = null;
-    sortMode = context().accountStorage?.getItem('sideleaf.sort') || sortMode;
-    searchScope = context().accountStorage?.getItem('sideleaf.searchScope') || 'all';
+    sortMode = prefs.get('sideleaf.sort') || sortMode;
+    searchScope = prefs.get('sideleaf.searchScope') || 'all';
     const appearance = chatAppearance(), styles = measureChatStyles();
     const made = shell ?? dialog;
     dialog = made ?? el('dialog');
@@ -631,7 +643,7 @@ function open() {
     if (arrived && settings().qrSpace) { const own = currentBot(); target = targetKey(arrived) === targetKey(own) ? null : arrived; view = 'qr'; }
     render(); dialog.showModal();
     // Whoever left off in the QR tab finds the space ready, or on its way.
-    if (context().accountStorage?.getItem('sideleaf.qr') === '1' && view !== 'qr' && settings().qrSpace) { if (currentBot()) spaceFor().open(currentBot()); else spaceFor().warm(); }
+    if (prefs.get('sideleaf.qr') === '1' && view !== 'qr' && settings().qrSpace) { if (currentBot()) spaceFor().open(currentBot()); else spaceFor().warm(); }
     watchTheme();
 }
 
@@ -855,7 +867,7 @@ function render() {
             if (!target) move = selectControl('folder', '고른 항목을 폴더로 옮기기', [['', '폴더로 옮기기…'], ...folderChoices(drawer), [NEW_FOLDER, '+ 새 폴더 만들기']], '', value => {
                 if (value === NEW_FOLDER) folderEditor(null, [...selected]);
                 else commit('folder', {type:'move', ids:[...selected], folder:value === NO_FOLDER ? '' : value});
-            }, 'cd-move', true);
+            }, '', true);
             remove = iconButton('trash', '선택한 항목을 별지에서 삭제');
             remove.addEventListener('click', () => removeItems([...selected]));
             remove.classList.add('cd-danger');
@@ -1239,7 +1251,7 @@ function itemTools(item, versions, current, refresh, reading = false) {
         const folder = selectControl('folder', '폴더 옮기기', folderChoices(drawer), folderOf(drawer, item) || NO_FOLDER, value => {
             if (reader) readerReturn = item.key;
             commit('folder', {type:'move', ids:[item.key], folder:value === NO_FOLDER ? '' : value});
-        }, 'cd-folder-pick', true);
+        }, '', true);
         folder.querySelector('select').disabled = locked; tools.append(folder);
     }
     tools.append(remove);
@@ -1250,8 +1262,7 @@ async function openOtherChat(name) {
     if (isLocked()) return;
     const ctx = context(), bot = shownBot(ctx);
     const text = target ? `「${bot.name}」 ${chatLabel(name)} 채팅으로 이동하시겠습니까?` : `「${chatLabel(name)}」 채팅으로 이동하시겠습니까?`;
-    const ok = typeof ctx.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined ? Boolean(await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM)) : globalThis.confirm(text);
-    if (!ok) return;
+    if (!await confirmed(text)) return;
     if (isGenerating()) { note(GENERATING_NOTE, true); return; }
     close(true);
     try {
@@ -1338,23 +1349,16 @@ function folderEditor(folder = null, ids = []) {
 async function removeFolder(folder) {
     if (isLocked()) return;
     const text = `「${folder.name}」 폴더를 지울까요? 안에 있던 항목은 지워지지 않고 '폴더 없음'으로 옮겨집니다.`;
-    const ctx = context();
-    const ok = typeof ctx.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined ? Boolean(await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM)) : globalThis.confirm(text);
-    if (!ok) return;
+    if (!await confirmed(text)) return;
     folderView = 'all';
     commit('folder', {type:'remove', id:folder.id});
 }
 
-async function confirmDelete(count) {
-    const text = `${count}개 항목을 별지에서 삭제할까요? 대화로 복원되지 않고 별지에서 사라집니다.`;
-    const ctx = context();
-    if (typeof ctx.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined) return Boolean(await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM));
-    return globalThis.confirm(text);
-}
+const confirmDelete = count => confirmed(`${count}개 항목을 별지에서 삭제할까요? 대화로 복원되지 않고 별지에서 사라집니다.`);
 // One item with swipes: the swipe being read, or the whole item, as SillyTavern asks for a message.
 async function removeItem(item) {
     const count = swipeCount(item), ctx = context();
-    if (count < 2 || typeof ctx.callGenericPopup !== 'function' || ctx.POPUP_TYPE?.CONFIRM === undefined) return removeItems([item.key]);
+    if (count < 2 || !canAsk(ctx)) return removeItems([item.key]);
     if (isLocked()) return;
     const at = swipeOf(item);
     const answer = await ctx.callGenericPopup(`삭제할까요? (스와이프 ${at + 1}/${count})`, ctx.POPUP_TYPE.CONFIRM, '', { okButton: '전체 삭제', cancelButton: '취소', customButtons: [{ text: '이 스와이프만', result: 2 }] });
@@ -1412,7 +1416,7 @@ function row(item) {
         const folderName = !otherChat(item) && folderView === 'all' && currentDrawer().folders?.find(folder => folder.id === item.folder)?.name;
         // Names sit in their own span so a long one is cut short with "…" (full name on hover).
         if (folderName) { const tag = el('span', 'cd-folder-tag'); tag.append(icon('folder'), el('span', 'cd-tag-text', folderName)); tag.title = folderName; line.append(tag); }
-        if (otherChat(item)) { const tag = el('span', 'cd-folder-tag cd-chat-tag'); tag.append(icon('chat'), el('span', 'cd-tag-text', shortChatLabel(item.otherChat))); tag.title = item.otherChat; line.append(tag); }
+        if (otherChat(item)) { const tag = el('span', 'cd-folder-tag'); tag.append(icon('chat'), el('span', 'cd-tag-text', shortChatLabel(item.otherChat))); tag.title = item.otherChat; line.append(tag); }
         if (item.kept) { const tag = el('span', 'cd-folder-tag'); tag.append(icon('bolt'), 'QR'); line.prepend(tag); }
         line.append(meta.join(' · '));
         main.append(line);
@@ -1563,7 +1567,7 @@ function exitReader() {
 }
 
 // Large reading: one item at a time (paging), or every item one after another in one scroll.
-const readMode = () => context().accountStorage?.getItem('sideleaf.readMode') === 'scroll' ? 'scroll' : 'page';
+const readMode = () => prefs.get('sideleaf.readMode') === 'scroll' ? 'scroll' : 'page';
 // The read-mode toggle leads the right-hand group of the reader's tools.
 function withReadMode(tools, item) {
     const spacer = tools.querySelector(':scope > .cd-spacer');
@@ -1574,10 +1578,9 @@ function withReadMode(tools, item) {
 function readModeButton(item) {
     const scroll = readMode() === 'scroll';
     const toggle = iconButton(scroll ? 'pages' : 'scroll', scroll ? '한 장씩 넘겨보기' : '스크롤로 이어보기', () => {
-        context().accountStorage?.setItem('sideleaf.readMode', scroll ? 'page' : 'scroll');
+        prefs.set('sideleaf.readMode', scroll ? 'page' : 'scroll');
         showReader(readerItems.find(x => x.key === readerKey) || item);
     });
-    toggle.classList.add('cd-read-mode');
     return toggle;
 }
 const pageMeta = (item, version) => [speaker(item.message), numberLabel(item), new Date(item.archivedAt).toLocaleDateString(), version.label].filter(Boolean).join(' · ');
@@ -1847,7 +1850,7 @@ function fillTabs(tabs, ctx, total, locked) {
         const tab = button(label, () => {
             if (view === key) return;
             view = key; page = 0; search = ''; turnToMatches(); editMode = false; selected.clear(); expanded.clear();
-            if (key !== 'select') ctx.accountStorage?.setItem('sideleaf.qr', key === 'qr' ? '1' : '');
+            if (key !== 'select') prefs.set('sideleaf.qr', key === 'qr' ? '1' : '');
             render();
         }, 'cd-tab');
         tab.prepend(icon(name));
@@ -1898,8 +1901,8 @@ async function countAll() {
 // ---- A sheet over 별지: a bot's chats, or the QR notes ----
 // It stays while what is under it is drawn again (see show()).
 // With `near`, a small box by that button instead, over an undimmed page.
-let sheet = null; // { shade, box, back }
-function closeSheet() { sheet?.shade.remove(); sheet?.box.remove(); sheet = null; }
+let sheet = null; // { shade, box, back, stop }
+function closeSheet() { sheet?.stop?.abort(); sheet?.shade.remove(); sheet?.box.remove(); sheet = null; }
 // `back` is what Esc and a tap outside do; without one they close the sheet.
 function fillSheet(label, head, body, back = null, near = null) {
     if (!sheet) {
@@ -1935,8 +1938,8 @@ function renderBots() {
     left.append(iconButton('back', '돌아가기', () => { view = botsFrom; render(); }), el('h2', '', '봇 고르기')); bar.append(left);
     const controls = el('div', 'cd-controls'), line = el('div', 'cd-toolbar'), field = el('label', 'cd-search-field'), input = el('input', 'cd-search');
     input.type = 'search'; input.placeholder = '봇 검색'; input.value = botSearch; input.setAttribute('aria-label', '봇 검색'); field.append(icon('search'), input);
-    const sorted = ctx.accountStorage?.getItem('sideleaf.botSort') === 'name' ? 'name' : 'recent';
-    line.append(field, selectControl('sort', '정렬', [['recent', '최근순'], ['name', '이름순']], sorted, value => { ctx.accountStorage?.setItem('sideleaf.botSort', value); render(); }));
+    const sorted = prefs.get('sideleaf.botSort') === 'name' ? 'name' : 'recent';
+    line.append(field, selectControl('sort', '정렬', [['recent', '최근순'], ['name', '이름순']], sorted, value => { prefs.set('sideleaf.botSort', value); render(); }));
     const all = ctx.characters.filter(bot => bot?.avatar), groups = botGroups(ctx, all), chips = el('div', 'cd-bot-groups');
     if (!groups.some(([key]) => key === botGroup)) botGroup = 'all';
     controls.append(line, chips);
@@ -1956,7 +1959,8 @@ function renderBots() {
         const count = iconButton(counting ? 'stop' : 'refresh', counting ? '확인 멈추기' : '모든 봇의 보관 개수 확인', countAll, counting ? `${counting.done}/${counting.total}` : ''); count.classList.add('cd-count-all'); chips.append(count);
     };
     const fill = () => {
-        const at = list.scrollTop, query = botSearch.trim().toLocaleLowerCase();
+        // Where the list stands is asked only of one on screen: the answer costs a layout of the whole page.
+        const at = list.isConnected ? list.scrollTop : 0, query = botSearch.trim().toLocaleLowerCase();
         const found = bots.filter(bot => query ? String(bot.name).toLocaleLowerCase().includes(query) : inGroup(bot));
         list.replaceChildren(...found.slice(0, botsShown).map(cell));
         if (!found.length) {
@@ -1966,44 +1970,48 @@ function renderBots() {
             list.append(empty);
         }
         if (found.length > botsShown) { const more = button('더 보기', () => { botsShown += 60; fill(); }, 'cd-labelled'); more.classList.add('cd-bots-more'); list.append(more); }
-        list.scrollTop = at;
+        if (at) list.scrollTop = at;
     };
     refreshBots = () => { counts = keptCounts(); fillGroups(); fill(); };
     let timer;
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { botSearch = input.value; botsShown = 60; list.scrollTop = 0; fill(); }, 150); });
-    show(bar, controls, list, statusLine()); fillGroups(); fill();
+    fillGroups(); fill(); show(bar, controls, list, statusLine());
 }
 // ---- The last message of each chat in the list, as it reads on screen ----
 let regexes = null;
 const saids = new Map(); // avatar, chat and time of its last message -> text
 import('../../regex/engine.js').then(module => { regexes = module; }, () => {});
-// Runs the display regexes for a bot whose chat is not open. Panels they draw are left out, and so are macros
-// that would change something in the chat that is.
-function displayed(text, bot, user) {
+// Gives what runs the display regexes on a message of a bot whose chat is not open. Panels they draw are left
+// out, and so are macros that would change something in the chat that is.
+function displayFor(bot) {
     const ctx = context(), own = ctx.characters.find(one => one.avatar === bot.avatar);
-    if (!regexes?.getScriptsByType || ctx.extensionSettings.disabledExtensions?.includes('regex')) return text;
+    if (!regexes?.getScriptsByType || !regexes.SCRIPT_TYPES || extensionOff('regex')) return text => text;
     const { GLOBAL, PRESET } = regexes.SCRIPT_TYPES, scoped = ctx.extensionSettings.character_allowed_regex?.includes(bot.avatar) ? own?.data?.extensions?.regex_scripts : null;
-    for (const script of [...regexes.getScriptsByType(GLOBAL, { allowedOnly: true }), ...(Array.isArray(scoped) ? scoped : []), ...regexes.getScriptsByType(PRESET, { allowedOnly: true })]) {
-        if (!script?.markdownOnly || script.disabled || !script.placement?.includes(user ? 1 : 2) || Number(script.minDepth) > 0) continue;
-        const to = String(script.replaceString ?? '');
-        try { text = regexes.runRegexScript({ ...script, replaceString: /```|<(?:style|script|details|svg|table)\b/i.test(to) || to.includes('<') && to.length > 300 ? ' ' : to.replace(/\{\{char\}\}/gi, bot.name).replace(/\{\{(?!(?:match|user)\}\})[^{}]*\}\}/gi, '') }, text); } catch { /* a broken script changes nothing */ }
-    }
-    return text;
+    const scripts = [...regexes.getScriptsByType(GLOBAL, { allowedOnly: true }), ...(Array.isArray(scoped) ? scoped : []), ...regexes.getScriptsByType(PRESET, { allowedOnly: true })]
+        .filter(script => script?.markdownOnly && !script.disabled && !(Number(script.minDepth) > 0)).map(script => {
+            const to = String(script.replaceString ?? '');
+            return { ...script, replaceString: /```|<(?:style|script|details|svg|table)\b/i.test(to) || to.includes('<') && to.length > 300 ? ' ' : to.replace(/\{\{char\}\}/gi, bot.name).replace(/\{\{(?!(?:match|user)\}\})[^{}]*\}\}/gi, '') };
+        });
+    return (text, user) => {
+        for (const script of scripts) if (script.placement?.includes(user ? 1 : 2)) try { text = regexes.runRegexScript(script, text); } catch { /* a broken script changes nothing */ }
+        return text;
+    };
 }
 const korean = text => (text.match(/[가-힣]/g)?.length ?? 0) > text.replace(/[^\p{L}]/gu, '').length * .3;
 // The list gives the original text only. A translation is in the chat file, read for the cards on screen, two at a time.
-function fillChats(bot, cards, root) {
-    const waiting = []; let working = 0;
+// Leaving the list stops it: a chat file can be tens of megabytes.
+function fillChats(bot, cards, display) {
+    const waiting = [], root = sheet.box.querySelector('.cd-sheet-body'), stop = sheet.stop = new AbortController(); let working = 0;
     const next = async () => {
         while (working < 2 && waiting.length) {
             const { chat, node } = waiting.shift(); if (!node.isConnected) continue;
             working++;
             try {
-                const response = await fetch('/api/chats/get', { method: 'POST', headers: context().getRequestHeaders(), signal: AbortSignal.timeout(30000), body: JSON.stringify({ ch_name: bot.name, avatar_url: bot.avatar, file_name: chat.name }) });
+                const response = await fetch('/api/chats/get', { method: 'POST', headers: context().getRequestHeaders(), signal: stop.signal, body: JSON.stringify({ ch_name: bot.name, avatar_url: bot.avatar, file_name: chat.name }) });
                 const last = response.ok ? (await response.json()).at?.(-1) : null, seen = last?.extra?.display_text;
-                if (last) chat.said = chatText(seen || last.mes, 180, text => displayed(text, bot, last.is_user));
+                if (last) chat.said = chatText(seen || last.mes, 180, text => display(text, last.is_user));
                 if (chat.said) { saids.set(chat.key, chat.said); node.textContent = chat.said; }
-            } catch (error) { console.warn('[Sideleaf] Could not read', chat.name, error); }
+            } catch (error) { if (stop.signal.aborted) return; console.warn('[Sideleaf] Could not read', chat.name, error); }
             working--;
         }
     };
@@ -2011,6 +2019,7 @@ function fillChats(bot, cards, root) {
         for (const entry of entries) if (entry.isIntersecting) { watch.unobserve(entry.target); waiting.push(cards.get(entry.target)); }
         next();
     }, { root });
+    stop.signal.addEventListener('abort', () => watch.disconnect());
     for (const card of cards.keys()) watch.observe(card);
 }
 // A bot with one chat opens at once; with more, its chats are shown to pick from.
@@ -2028,27 +2037,28 @@ async function pickBot(bot, node) {
     }
     const pick = chat => { closeSheet(); choose({ avatar: bot.avatar, name: bot.name, chat: chat.name }, true); };
     if (chats.length < 2) { if (chats.length) pick(chats[0]); else choose(plain); return; }
-    const shown = shownBot(), unread = new Map(), open = currentBot(), cards = chats.map(chat => {
+    const shown = shownBot(), unread = new Map(), open = currentBot(), display = displayFor(bot), cards = chats.map(chat => {
         const card = button('', () => pick(chat), 'cd-jump-item cd-chat-card');
         chat.key = JSON.stringify([bot.avatar, chat.name, chat.at]);
         const live = open?.avatar === bot.avatar && open.chat === chat.name ? context().chat?.at(-1) : null;
-        const said = live ? chatText(live.extra?.display_text || live.mes, 180, text => displayed(text, bot, live.is_user)) : saids.get(chat.key) ?? chatText(chat.text, 180, text => displayed(text, bot, false)), day = chat.at ? new Date(chat.at).toLocaleDateString('ko-KR', { ...(new Date(chat.at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }), month: 'long', day: 'numeric' }) : '';
+        const said = live ? chatText(live.extra?.display_text || live.mes, 180, text => display(text, live.is_user)) : saids.get(chat.key) ?? chatText(chat.text, 180, text => display(text, false));
+        const at = new Date(chat.at), day = chat.at ? at.toLocaleDateString('ko-KR', { ...(at.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }), month: 'long', day: 'numeric' }) : '';
         card.append(el('strong', 'cd-chat-name', chat.name));
         if (said) { const node = el('span', 'cd-chat-said', said); card.append(node); if (!live && !saids.has(chat.key) && !korean(said)) unread.set(card, { chat, node }); }
         card.append(el('span', 'cd-card-meta', [day, chat.count === null ? '' : `메시지 ${chat.count}개`].filter(Boolean).join(' · ')));
         if (shown?.avatar === bot.avatar && shown.chat === chat.name) card.setAttribute('aria-current', 'true');
         return card;
     });
-    if (plain && botsFrom === 'archive') cards.unshift(button('모든 채팅', () => { closeSheet(); choose(plain); }, 'cd-labelled cd-chat-every'));
+    if (plain && botsFrom === 'archive') cards.unshift(button('모든 채팅', () => { closeSheet(); choose(plain); }, 'cd-labelled'));
     fillSheet(`${bot.name} 채팅 고르기`, [avatarOf(bot), el('strong', 'cd-sheet-title', bot.name), iconButton('close', '닫기', closeSheet)], cards);
-    if (unread.size) fillChats(bot, unread, sheet.box.querySelector('.cd-sheet-body'));
+    if (unread.size) fillChats(bot, unread, display);
 }
 
 // ---- QR notes ----
 const NOTES_KEY = 'sideleaf.qrNotes';
-const readNotes = () => parseNotes(context().accountStorage?.getItem(NOTES_KEY));
+const readNotes = () => parseNotes(prefs.get(NOTES_KEY));
 function writeNotes(notes) {
-    context().accountStorage?.setItem(NOTES_KEY, JSON.stringify(notes));
+    prefs.write(NOTES_KEY, notes);
     dialog?.querySelector('.cd-note-button:not(.cd-prompt-button)')?.replaceWith(noteButton());
 }
 function noteButton() {
@@ -2086,8 +2096,7 @@ function editNote(note) {
     }, 'cd-primary');
     const head = [iconButton('back', '돌아가기', listNotes), el('strong', 'cd-sheet-title', note ? '지시 수정' : '새 지시')];
     if (note) head.push(iconButton('trash', '삭제', async () => {
-        const ctx = context();
-        if (!await ctx.callGenericPopup(`‘${noteName(note)}’ 지시를 삭제할까요?`, ctx.POPUP_TYPE.CONFIRM)) return;
+        if (!await confirmed(`‘${noteName(note)}’ 지시를 삭제할까요?`)) return;
         writeNotes(readNotes().filter(one => one.id !== note.id)); if (dialog) listNotes();
     }));
     // A tap outside must not throw away what was typed.
@@ -2099,18 +2108,18 @@ function editNote(note) {
 // Picked for the QR of one chat: connection profile, prompt, its parts switched on or off (by prompt), persona. What is missing is as in the main chat.
 const CHOICES_KEY = 'sideleaf.qrChats';
 const profiles = () => [...(context().extensionSettings?.connectionManager?.profiles ?? [])].filter(one => one?.id && one.name).sort((a, b) => a.name.localeCompare(b.name));
-function readChoices() { try { const all = JSON.parse(context().accountStorage?.getItem(CHOICES_KEY) || '{}'); return all && typeof all === 'object' && !Array.isArray(all) ? all : {}; } catch { return {}; } }
+const readChoices = () => prefs.read(CHOICES_KEY, {});
 const choiceOf = bot => bot && readChoices()[targetKey(bot)] || {};
 function choosePart(bot, part) {
-    const all = readChoices(), key = targetKey(bot), next = Object.fromEntries(Object.entries({ ...all[key], ...part, model: '', source: '' }).filter(([, value]) => value));
+    const all = readChoices(), key = targetKey(bot), next = Object.fromEntries(Object.entries({ ...all[key], ...part }).filter(([, value]) => value));
     delete all[key]; if (Object.keys(next).length) all[key] = next;
     // The chats changed longest ago go first.
-    context().accountStorage?.setItem(CHOICES_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-300))));
+    prefs.write(CHOICES_KEY, Object.fromEntries(Object.entries(all).slice(-300)));
 }
 // A renamed bot or chat keeps what was picked for it.
 function moveChoices(rename) {
     const all = readChoices(), next = Object.fromEntries(Object.entries(all).map(([key, value]) => { try { const [avatar, chat] = JSON.parse(key); return [JSON.stringify(rename(avatar, chat)), value]; } catch { return [key, value]; } }));
-    if (JSON.stringify(next) !== JSON.stringify(all)) context().accountStorage?.setItem(CHOICES_KEY, JSON.stringify(next));
+    if (JSON.stringify(next) !== JSON.stringify(all)) prefs.write(CHOICES_KEY, next);
 }
 const PERSONA_FROM = { chat: '이 채팅에 연결됨', bot: '이 봇에 연결됨', default: '기본 페르소나' };
 function personaImage(avatar) {
@@ -2132,8 +2141,10 @@ function spaceRows(bot, persona) {
     const off = Boolean(space?.fitting || space?.running || space?.waiting), pick = choiceOf(bot), out = [];
     const again = () => { const now = space?.showing(bot) ? space.persona() : null; return near => showMore(spaceRows(bot, now), near); };
     if (persona) out.push({ image: personaImage(persona.avatar), name: '페르소나', value: persona.name, off, run: near => showPersona(persona, near, () => again()(near)) });
-    if (profiles().length && !context().extensionSettings.disabledExtensions?.includes('connection-manager')) out.push({ icon: 'plug', name: '연결 프로필', off, value: profiles().find(one => one.id === pick.profile)?.name ?? SAME,
-        run: near => pickOne({ name: '연결 프로필', now: pick.profile ?? '', list: [{ id: '', name: SAME }, ...profiles().map(({ id, name, model }) => ({ id, name, under: model }))], near, back: () => again()(near), done: id => apply(bot, { profile: id }) }) });
+    if (profiles().length && !extensionOff('connection-manager')) out.push({ icon: 'plug', name: '연결 프로필', off, value: profileOf(pick.profile)?.name ?? SAME,
+        run: near => pickOne({ name: '연결 프로필', now: pick.profile ?? '', list: [{ id: '', name: SAME }, ...profiles().map(({ id, name, model }) => ({ id, name, under: model }))], near, back: () => again()(near), 
+        // A prompt for another kind of API would not be found there.
+        done: id => apply(bot, { profile: id, ...(apiOf(profileOf(id)) === apiOf(profileOf(pick.profile)) ? {} : { preset: '' }) }) }) });
     return out;
 }
 function apply(bot, part) {
@@ -2158,13 +2169,16 @@ function pickOne({ name, now, list, near, back = null, done }) {
     fillSheet(name, [...(back ? [iconButton('back', '뒤로', back)] : []), list.length > 9 ? field : el('strong', 'cd-sheet-title', name)], [box], back, near);
     sheet.box.classList.remove('cd-menu');
 }
-// The prompt the QR of a chat uses: { name, saved }. Not saved: the one in use in the main chat, as it stands there.
+// The kind of API a profile (none: the main chat) speaks to. Only chat completion prompts have parts to switch.
+const apiOf = profile => profile ? context().CONNECT_API_MAP?.[profile.api]?.selected ?? (profile.mode === 'cc' ? 'openai' : 'textgenerationwebui') : context().mainApi;
+const profileOf = id => id && profiles().find(one => one.id === id);
+// The prompt the QR of a chat uses: { name, saved, api }. Not saved: the one in use in the main chat, as it stands there.
 function promptOf(bot) {
-    const pick = choiceOf(bot), profile = profiles().find(one => one.id === pick.profile);
-    const own = pick.preset || profile?.mode === 'cc' && !profile.exclude?.includes('preset') && profile.preset || '';
-    return { name: own || context().getPresetManager?.('openai')?.getSelectedPresetName?.() || '', saved: Boolean(own) };
+    const pick = choiceOf(bot), profile = profileOf(pick.profile), api = apiOf(profile);
+    const own = pick.preset || profile && !profile.exclude?.includes('preset') && profile.preset || '';
+    return { name: own || context().getPresetManager?.(api)?.getSelectedPresetName?.() || '', saved: Boolean(own), api };
 }
-const togglesOf = bot => choiceOf(bot).toggles?.[promptOf(bot).name] ?? {};
+function togglesOf(bot) { const { name, api } = promptOf(bot); return api === 'openai' && choiceOf(bot).toggles?.[name] || {}; }
 function chooseToggles(bot, name, toggles) {
     const all = { ...choiceOf(bot).toggles, [name]: toggles };
     if (!Object.keys(toggles).length) delete all[name];
@@ -2186,8 +2200,8 @@ function promptButton() {
 }
 // The parts of the prompt, each with a switch of its own for this chat's QR.
 async function showPrompt(near) {
-    if (context().mainApi !== 'openai' && !choiceOf(shownBot()).profile) { listPrompts(near); return; }
     const bot = shownBot(), prompt = promptOf(bot);
+    if (prompt.api !== 'openai') { listPrompts(near); return; }
     let parts;
     try { parts = await promptParts(prompt); } catch (error) { console.error('[Sideleaf]', error); note('프롬프트를 불러오지 못했습니다.', true); return; }
     if (!dialog?.isConnected || targetKey(shownBot()) !== targetKey(bot)) return;
@@ -2214,8 +2228,8 @@ async function showPrompt(near) {
     sheet.box.classList.remove('cd-menu'); sheet.box.classList.add('cd-parts');
 }
 function listPrompts(near, back = null) {
-    const bot = shownBot(), pick = choiceOf(bot), manager = context().getPresetManager?.(), names = [...new Set(manager?.getAllPresets?.() ?? [])].filter(Boolean);
-    const profile = profiles().find(one => one.id === pick.profile);
+    const bot = shownBot(), pick = choiceOf(bot), profile = profileOf(pick.profile);
+    const manager = context().getPresetManager?.(apiOf(profile)), names = [...new Set(manager?.getAllPresets?.() ?? [])].filter(Boolean);
     pickOne({ name: '프롬프트', now: pick.preset ?? '', list: [{ id: '', name: profile?.preset ? '연결 프로필과 같게' : SAME, under: profile?.preset || manager?.getSelectedPresetName?.() || '' }, ...names.map(name => ({ id: name, name }))], near, back,
         done: id => { apply(bot, { preset: id }); if (back) showPrompt(dialog.querySelector('.cd-prompt-button')); } });
     sheet.box.classList.remove('cd-parts');
@@ -2250,7 +2264,8 @@ function showPersona(persona, near, back) {
 // The bot whose QR answered while 별지 was closed, until its results are seen.
 let arrived = null;
 let space = null, shell = null, quickSet = null, quickFind = null, quickSets = null;
-import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
+// Loading this file starts the Quick Reply extension, so it is left alone where that one is switched off.
+if (!extensionOff('quick-reply')) import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
 function spaceFor() {
     if (space) return space;
     space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), choice: bot => ({ ...choiceOf(bot), toggles: bot ? togglesOf(bot) : {} }), touched: () => openDock(false) });
@@ -2326,7 +2341,7 @@ function sideways(line) {
     return line;
 }
 const FAVORITES = 'fav', RECENT = 'recent', quickKey = (set, qr) => `${set.name}\n${qr.id}`;
-const quickList = name => { try { const list = JSON.parse(context().accountStorage?.getItem(name) || '[]'); return Array.isArray(list) ? list.map(String) : []; } catch { return []; } };
+const quickList = name => prefs.read(name, []).map(String);
 const quickAt = { key: '', line: 0, tabs: 0 };
 // The quick replies fold down to a thin handle. Open, they lie over the end of the results, so nothing under them moves.
 let dockOpen = true;
@@ -2348,14 +2363,14 @@ function quickDock(bot, groups) {
     if (!groups.some(group => group.key === quickSet)) quickSet = (groups.find(group => group.list.length) ?? groups[0])?.key ?? null;
     const press = (set, qr) => {
         const key = quickKey(set, qr);
-        context().accountStorage?.setItem('sideleaf.qrRecent', JSON.stringify([key, ...quickList('sideleaf.qrRecent').filter(one => one !== key)].slice(0, 12)));
+        prefs.write('sideleaf.qrRecent', [key, ...quickList('sideleaf.qrRecent').filter(one => one !== key)].slice(0, 12));
         const bot = shownBot(), had = space?.showing(bot) ? space.count() : 0;
         spaceFor().run(bot, { set, qr, label: qr.label || qr.title || 'QR' })
             .then(() => { if (dialog) return; if (space.showing(bot) && space.count() > had) { arrived = bot; updateWandIcon(); } globalThis.toastr?.success(qr.label || 'QR', '별지'); }, error => { console.error('[Sideleaf]', error); note(error.message, true); });
     };
     const favorite = (set, qr) => {
         const key = quickKey(set, qr), list = quickList('sideleaf.qrFavorites'), had = list.includes(key);
-        context().accountStorage?.setItem('sideleaf.qrFavorites', JSON.stringify(had ? list.filter(one => one !== key) : [...list, key]));
+        prefs.write('sideleaf.qrFavorites', had ? list.filter(one => one !== key) : [...list, key]);
         renderSpace(context()); note(had ? '즐겨찾기에서 뺐습니다.' : '즐겨찾기에 넣었습니다.');
     };
     const pill = ({ set, qr }) => {
@@ -2388,8 +2403,7 @@ function quickDock(bot, groups) {
         }
         tabs.addEventListener('scroll', () => { if (tabs.isConnected) quickAt.tabs = tabs.scrollLeft; });
         const empty = iconButton('trash', 'QR 결과 비우기', async () => {
-            const ctx = context();
-            if (await ctx.callGenericPopup('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.', ctx.POPUP_TYPE.CONFIRM)) space.clear();
+            if (await confirmed('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.')) space.clear().catch(error => { console.error('[Sideleaf]', error); note(error.message, true); });
         });
         empty.classList.add('cd-empty-space'); bar.append(tabs, empty, iconButton('search', 'QR 검색', () => { quickFind = ''; render(); dialog.querySelector('.cd-quick .cd-search')?.focus(); }));
     } else {
@@ -2522,7 +2536,7 @@ async function askSwipes(indices) {
     // Nothing to ask when archiving is about to be refused anyway (every message chosen, or a reply still coming).
     if (indices.length >= chat.length || isGenerating()) return true;
     const swiped = [...indices].sort((a, b) => a - b).filter(i => Array.isArray(chat[i]?.swipes) && chat[i].swipes.length > 1);
-    if (!swiped.length || typeof ctx.callGenericPopup !== 'function' || ctx.POPUP_TYPE?.CONFIRM === undefined) return true;
+    if (!swiped.length || !canAsk(ctx)) return true;
     const box = el('div', 'sideleaf-pick'), lists = new Map();
     box.append(el('h3', 'sideleaf-pick-title', '보관할 스와이프'));
     for (const index of swiped) {
@@ -2633,16 +2647,13 @@ function storedCount(ctx = context()) {
 // The other chats' count is remembered per character from the last time the character view loaded them.
 const countKey = ctx => `sideleaf.others.${ctx.characters?.[ctx.characterId]?.avatar}`;
 function rememberCharacterCount(ctx, count) {
-    try { ctx.accountStorage?.setItem(countKey(ctx), JSON.stringify({ chat: ctx.chatId, count })); } catch { /* best effort */ }
+    prefs.write(countKey(ctx), { chat: ctx.chatId, count });
 }
 function otherCount(ctx) {
     if (!characterScope(ctx)) return 0;
     if (others?.status === 'ready' && others.key === chatIdentity(ctx)) return others.items.length;
-    try {
-        const saved = JSON.parse(ctx.accountStorage?.getItem(countKey(ctx)) || 'null');
-        // Saved while another chat was open, that count included this chat's; it only matters whether it is zero.
-        return Number(saved?.count) || 0;
-    } catch { return 0; }
+    // Saved while another chat was open, that count included this chat's; it only matters whether it is zero.
+    return Number(prefs.read(countKey(ctx), {}).count) || 0;
 }
 // Wand menu: an outline star while nothing is kept, a filled one once something is.
 function updateWandIcon() {
@@ -2702,10 +2713,10 @@ function searchScopeControl(locked, value = searchScope, onChange = null) {
     const select = el('select'); select.setAttribute('aria-label', '검색 기준'); select.disabled = locked;
     for (const [key, text] of [['all', '통합'], ['title', '제목'], ['body', '본문']]) { const option = el('option', '', text); option.value = key; select.append(option); }
     select.value = value;
-    const shown = el('span', 'cd-scope-text', select.selectedOptions[0]?.textContent ?? '통합');
+    const shown = el('span', '', select.selectedOptions[0]?.textContent ?? '통합');
     select.addEventListener('change', () => {
         if (onChange) { shown.textContent = select.selectedOptions[0]?.textContent ?? ''; onChange(select.value); return; }
-        searchScope = select.value; turnToMatches(); context().accountStorage?.setItem('sideleaf.searchScope', searchScope);
+        searchScope = select.value; turnToMatches(); prefs.set('sideleaf.searchScope', searchScope);
         page = 0; expanded.clear(); render();
     });
     wrap.append(shown, icon('down'), select);
@@ -2824,7 +2835,9 @@ function initialize() {
     const queueButtons = measure => { measureNext ||= measure === true; if (buttonsQueued) return; buttonsQueued = true; setTimeout(() => { buttonsQueued = false; addMessageButtons(measureNext); measureNext = false; }, 16); };
     for (const event of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MORE_MESSAGES_LOADED']) on(event, () => queueButtons(false));
     on('CHAT_CHANGED', () => { queueButtons(true); updateWandIcon(); });
+    for (const event of ['CHAT_CHANGED', 'CHAT_RENAMED', 'CHAT_DELETED', 'CHARACTER_RENAMED']) on(event, () => botChats.clear());
     on('CHARACTER_RENAMED', (from, to) => { if (!from || !to || from === to) return;
+        const count = keptCounts()[from]; if (count) setCounts({ [from]: 0, [to]: count });
         moveChoices((avatar, chat) => [avatar === from ? to : avatar, chat]);
         keptResults.rename(from, to).catch(error => console.warn('[Sideleaf]', error));
         if (readNotes().some(note => note.bot === from)) writeNotes(readNotes().map(note => note.bot === from ? { ...note, bot: to } : note));

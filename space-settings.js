@@ -5,8 +5,9 @@ const FILES = { script: 'script.js', openai: 'scripts/openai.js', textgen: 'scri
     tags: 'scripts/tags.js', user: 'scripts/user.js', personas: 'scripts/personas.js', storage: 'scripts/util/AccountStorage.js', extensions: 'scripts/extensions.js', secrets: 'scripts/secrets.js',
     quick: 'scripts/extensions/quick-reply/src/QuickReplySet.js' };
 
-export async function openModules(at) {
-    const keys = Object.keys(FILES), got = await Promise.all(keys.map(key => import(at(FILES[key])).catch(() => ({}))));
+// `quick`: whether quick replies are switched on. Loading their file would start them.
+export async function openModules(at, quick = true) {
+    const keys = Object.keys(FILES).filter(key => quick || key !== 'quick'), got = await Promise.all(keys.map(key => import(at(FILES[key])).catch(() => ({}))));
     return Object.fromEntries(keys.map((key, i) => [key, got[i]]));
 }
 
@@ -31,7 +32,7 @@ export function gatherSettings(M, { themes, swipes }) {
             novelai_settings: presets(novel.novelai_settings), novelai_setting_names: names(novel.novelai_setting_names), openai_settings: presets(openai.openai_settings), openai_setting_names: names(openai.openai_setting_names),
             textgenerationwebui_presets: presets(textgen.textgenerationwebui_presets), textgenerationwebui_preset_names: names(textgen.textgenerationwebui_preset_names),
             themes: themes.map(name => ({ name, __lazyFile: `${name}.json` })), movingUIPresets: [], instruct: M.instruct.instruct_presets, context: power.context_presets, sysprompt: M.sysprompt.system_prompts, reasoning: M.reasoning.reasoning_templates,
-            quickReplyPresets: M.quick.QuickReplySet.list.map(set => set.toJSON()), enable_extensions: true, enable_extensions_auto_update: false, enable_accounts: M.user.accountsEnabled,
+            quickReplyPresets: M.quick ? M.quick.QuickReplySet.list.map(set => set.toJSON()) : [], enable_extensions: true, enable_extensions_auto_update: false, enable_accounts: M.user.accountsEnabled,
         };
         if (Object.values(own).some(value => value === undefined) || Object.values(all).some(value => value === undefined) || !themes.length) return null;
         for (const kind of ['koboldai_setting', 'novelai_setting', 'openai_setting', 'textgenerationwebui_preset']) if (all[`${kind}s`].length !== all[`${kind}_names`].length) return null;
