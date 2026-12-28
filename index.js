@@ -626,10 +626,10 @@ function open() {
     applyChatStyles(styles);
     if (!made) document.body.append(dialog);
     // An answer is waiting: straight to it.
-    if (arrived) { const own = currentBot(); target = targetKey(arrived) === targetKey(own) ? null : arrived; view = 'qr'; }
+    if (arrived && settings().qrSpace) { const own = currentBot(); target = targetKey(arrived) === targetKey(own) ? null : arrived; view = 'qr'; }
     render(); dialog.showModal();
     // Whoever left off in the QR tab finds the space ready, or on its way.
-    if (context().accountStorage?.getItem('sideleaf.qr') === '1' && view !== 'qr') { if (currentBot()) spaceFor().open(currentBot()); else spaceFor().warm(); }
+    if (context().accountStorage?.getItem('sideleaf.qr') === '1' && view !== 'qr' && settings().qrSpace) { if (currentBot()) spaceFor().open(currentBot()); else spaceFor().warm(); }
     watchTheme();
 }
 
@@ -666,18 +666,22 @@ function header(ctx, drawer, locked) {
     names.append(el('strong', '', bot?.name ?? (ctx.groupId != null ? ctx.groups?.find(group => group.id == ctx.groupId)?.name : '') ?? '별지'));
     if (chatName) names.append(el('span', 'cd-subtitle', chatName)); else if (!bot) names.append(el('span', 'cd-subtitle', '봇을 골라주세요'));
     pick.title = [bot?.name, bot?.chat].filter(Boolean).join('\n') || '봇 고르기'; pick.setAttribute('aria-label', `봇 고르기: ${bot?.name ?? ''} ${chatName}`.trim());
-    pick.append(bot ? avatarOf(bot) : icon('star'), names, icon('down')); pick.disabled = locked; brand.append(pick);
-    const actions = el('div', 'cd-actions');
-    if (view === 'qr' && bot) actions.append(...spaceTools(bot, locked));
-    if (target) { const home = iconButton('home', '지금 채팅으로', () => choose(null)); home.disabled = locked; actions.append(home); }
+    const persona = view === 'qr' && bot && space?.showing(bot) ? space.persona() : null, face = el('span', 'cd-face');
+    face.append(bot ? avatarOf(bot) : icon('star'));
+    if (persona) { const badge = personaImage(persona.avatar); badge.classList.add('cd-badge'); face.append(badge); pick.title += `\n페르소나: ${persona.name}`; }
+    pick.append(face, names, icon('down')); pick.disabled = locked; brand.append(pick);
+    // Everything else about the bot and 별지 is one tap away, in one menu.
+    const actions = el('div', 'cd-actions'), more = view === 'qr' && bot ? spaceRows(bot, persona) : [];
+    if (target) more.push({ icon: 'home', name: '지금 채팅으로', run: () => choose(null) });
     if (drawer && view === 'archive' && (drawer.items.length || target && scopedItems().length)) {
-        const toggle = iconButton(editMode ? 'check' : 'edit', editMode ? '편집 끝내기' : target ? '여러 개 골라 삭제·내보내기' : '여러 개 골라 복원·삭제·폴더 이동·순서 변경', () => { editMode = !editMode; selected.clear(); render(); }, editMode ? '완료' : '편집');
-        toggle.classList.toggle('cd-primary', editMode); toggle.disabled = locked; toggle.setAttribute('aria-pressed', String(editMode));
-        actions.append(toggle);
+        if (editMode) {
+            const done = iconButton('check', '편집 끝내기', () => { editMode = false; selected.clear(); render(); }, '완료');
+            done.classList.add('cd-primary'); done.disabled = locked; actions.append(done);
+        } else more.push({ icon: 'edit', name: '편집', run: () => { editMode = true; selected.clear(); render(); } });
     }
-    if (drawer) {
-        const gear = iconButton('settings', '설정 · 백업', settingsScreen); gear.disabled = locked;
-        actions.append(gear);
+    if (drawer || view === 'qr') more.push({ icon: 'settings', name: '설정', run: () => (target ? Promise.resolve() : ensureArchive()).then(settingsScreen, error => note(error.message, true)) });
+    if (more.length && !editMode) {
+        const node = iconButton('more', '더 보기', () => showMore(more, node)); node.disabled = locked; actions.append(node);
     }
     const dismiss = iconButton('close', '닫기 (Esc)', () => close()); dismiss.disabled = locked;
     actions.append(dismiss); bar.append(brand, actions);
@@ -691,6 +695,7 @@ function render() {
     const ctx = context();
     const generating = isGenerating();
     const locked = isLocked();
+    if (view === 'qr' && !settings().qrSpace) view = 'archive';
     if (view === 'bots') { renderBots(); return; }
     const bot = shownBot(ctx);
     if (bot && kept?.avatar !== bot.avatar) loadKept(bot);
@@ -1834,6 +1839,7 @@ function show(...nodes) {
 }
 function fillTabs(tabs, ctx, total, locked) {
     for (const [key, label, name] of [['archive', '보관함', 'star'], ['select', '보관하기', 'all'], ['qr', 'QR', 'bolt']]) {
+        if (key === 'qr' && !settings().qrSpace) continue;
         const tab = button(label, () => {
             if (view === key) return;
             view = key; page = 0; search = ''; turnToMatches(); editMode = false; selected.clear(); expanded.clear();
@@ -1995,7 +2001,7 @@ const NOTES_KEY = 'sideleaf.qrNotes';
 const readNotes = () => parseNotes(context().accountStorage?.getItem(NOTES_KEY));
 function writeNotes(notes) {
     context().accountStorage?.setItem(NOTES_KEY, JSON.stringify(notes));
-    dialog?.querySelector('.cd-note-button')?.replaceWith(noteButton());
+    dialog?.querySelector('.cd-note-button:not(.cd-prompt-button)')?.replaceWith(noteButton());
 }
 function noteButton() {
     const count = notesFor(readNotes(), shownBot()?.avatar).filter(note => note.on).length;
@@ -2013,7 +2019,7 @@ function listNotes() {
         toggle.addEventListener('click', () => { const on = toggle.getAttribute('aria-checked') !== 'true'; paint(on); writeNotes(readNotes().map(one => one.id === note.id ? { ...one, on } : one)); });
         paint(note.on); row.append(main, toggle); return row;
     });
-    fillSheet('QR 지시', [el('strong', 'cd-sheet-title', 'QR 지시'), iconButton('plus', '지시 추가', () => editNote(null))], rows.length ? rows : [el('p', 'cd-hint cd-sheet-empty', '아직 지시가 없습니다.')], null, dialog.querySelector('.cd-note-button'));
+    fillSheet('QR 지시', [el('strong', 'cd-sheet-title', 'QR 지시'), iconButton('plus', '지시 추가', () => editNote(null))], rows.length ? rows : [el('p', 'cd-hint cd-sheet-empty', '아직 지시가 없습니다.')], null, dialog.querySelector('.cd-note-button:not(.cd-prompt-button)'));
     sheet.box.querySelector('.cd-sheet-body').scrollTop = at;
 }
 function editNote(note) {
@@ -2042,30 +2048,86 @@ function editNote(note) {
 }
 
 // ---- Persona and connection of the QR space, in the header ----
-const PROFILE_KEY = 'sideleaf.qrProfile';
+// Picked for the QR of one chat: connection profile, model (with its service), prompt, persona. What is missing is as in the main chat.
+const CHOICES_KEY = 'sideleaf.qrChats';
 const profiles = () => [...(context().extensionSettings?.connectionManager?.profiles ?? [])].filter(one => one?.id && one.name).sort((a, b) => a.name.localeCompare(b.name));
-const pickedProfile = () => { const id = context().accountStorage?.getItem(PROFILE_KEY) || ''; return profiles().some(one => one.id === id) ? id : ''; };
+function readChoices() { try { const all = JSON.parse(context().accountStorage?.getItem(CHOICES_KEY) || '{}'); return all && typeof all === 'object' && !Array.isArray(all) ? all : {}; } catch { return {}; } }
+const choiceOf = bot => bot && readChoices()[targetKey(bot)] || {};
+function choosePart(bot, part) {
+    const all = readChoices(), key = targetKey(bot), next = Object.fromEntries(Object.entries({ ...all[key], ...part }).filter(([, value]) => value));
+    delete all[key]; if (Object.keys(next).length) all[key] = next;
+    // The chats changed longest ago go first.
+    context().accountStorage?.setItem(CHOICES_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-300))));
+}
+// A renamed bot or chat keeps what was picked for it.
+function moveChoices(rename) {
+    const all = readChoices(), next = Object.fromEntries(Object.entries(all).map(([key, value]) => { try { const [avatar, chat] = JSON.parse(key); return [JSON.stringify(rename(avatar, chat)), value]; } catch { return [key, value]; } }));
+    if (JSON.stringify(next) !== JSON.stringify(all)) context().accountStorage?.setItem(CHOICES_KEY, JSON.stringify(next));
+}
 const PERSONA_FROM = { chat: '이 채팅에 연결됨', bot: '이 봇에 연결됨', default: '기본 페르소나' };
 function personaImage(avatar) {
     const image = el('img', 'cd-avatar'); image.alt = '';
     image.src = context().getThumbnailUrl?.('persona', avatar) ?? `/thumbnail?type=persona&file=${encodeURIComponent(avatar)}`;
     return image;
 }
-function spaceTools(bot, locked) {
-    const persona = space?.showing(bot) ? space.persona() : null, out = [];
-    if (persona) {
-        const node = button('', () => showPersona(persona, node), 'cd-icon-button cd-persona'); node.append(personaImage(persona.avatar));
-        node.title = `페르소나: ${persona.name}`; node.setAttribute('aria-label', node.title); out.push(node);
-    }
-    if (profiles().length && !context().extensionSettings.disabledExtensions?.includes('connection-manager')) {
-        const id = pickedProfile(), name = profiles().find(one => one.id === id)?.name;
-        const node = iconButton('plug', `QR 연결 프로필: ${name ?? '본 채팅과 같게'}`, () => listProfiles(node)); node.classList.add('cd-plug');
-        if (space?.fitting) node.replaceChildren(el('span', 'cd-spinner'));
-        node.classList.toggle('cd-on', Boolean(id)); node.disabled = locked || Boolean(space?.fitting || space?.running || space?.waiting); out.push(node);
+// A menu row: { icon or image, name, value, run, off }.
+function showMore(rows, near) {
+    fillSheet('더 보기', [], rows.map(({ icon: glyph, image, name, value, run, off }) => {
+        const node = button('', () => { if (!value) closeSheet(); run(near); }, 'cd-profile cd-more-row');
+        node.append(image ?? icon(glyph), el('span', '', name)); if (value) node.append(el('span', 'cd-more-value', value));
+        node.disabled = Boolean(off); return node;
+    }), null, near);
+    sheet.box.classList.add('cd-menu');
+}
+const SAME = '본 채팅과 같게';
+function spaceRows(bot, persona) {
+    const off = Boolean(space?.fitting || space?.running || space?.waiting), pick = choiceOf(bot), out = [];
+    const again = () => { const now = space?.showing(bot) ? space.persona() : null; return near => showMore(spaceRows(bot, now), near); };
+    if (persona) out.push({ image: personaImage(persona.avatar), name: '페르소나', value: persona.name, off, run: near => showPersona(persona, near, () => again()(near)) });
+    if (profiles().length && !context().extensionSettings.disabledExtensions?.includes('connection-manager')) out.push({ icon: 'plug', name: '연결 프로필', off, value: profiles().find(one => one.id === pick.profile)?.name ?? SAME,
+        run: near => pickOne({ name: '연결 프로필', now: pick.profile ?? '', list: [{ id: '', name: SAME }, ...profiles()], near, back: () => again()(near), done: id => apply(bot, { profile: id, model: '', source: '' }) }) });
+    const models = space?.showing(bot) ? space.modelList() : null;
+    if (models) {
+        const own = pick.model && pick.source === models.source ? pick.model : '';
+        out.push({ icon: 'layers', name: '모델', off, value: models.now || SAME,
+            run: near => pickOne({ name: '모델', now: own, list: [{ id: '', name: pick.profile ? '연결 프로필과 같게' : SAME }, ...models.list], near, back: () => again()(near), done: id => apply(bot, { model: id, source: id ? models.source : '' }) }) });
     }
     return out;
 }
-function showPersona(persona, near) {
+function apply(bot, part) {
+    choosePart(bot, part); render();
+    if (space?.showing(bot)) space.use().catch(error => { console.error('[Sideleaf]', error); note(error.message, true); });
+}
+// A list to pick one from, in the small box; a long one can be searched.
+function pickOne({ name, now, list, near, back = null, done }) {
+    const box = el('div', 'cd-persona-list'), field = el('label', 'cd-search-field'), input = el('input', 'cd-search');
+    input.type = 'search'; input.placeholder = `${name} 검색`; input.setAttribute('aria-label', input.placeholder); field.append(icon('search'), input);
+    const rows = [...list.slice(0, 1), ...list.slice(1).filter(one => one.id === now), ...list.slice(1).filter(one => one.id !== now)];
+    const fill = () => {
+        const query = input.value.trim().toLocaleLowerCase(), found = rows.filter(one => one.name.toLocaleLowerCase().includes(query));
+        box.replaceChildren(...found.length ? found.map(one => {
+            const row = button('', () => { closeSheet(); if (one.id !== now) done(one.id); }, 'cd-profile'), names = el('span', 'cd-brand-text');
+            names.append(el('span', '', one.name)); if (one.under) names.append(el('span', 'cd-subtitle', one.under));
+            row.append(names); if (one.id === now) row.append(icon('check'));
+            row.setAttribute('aria-pressed', String(one.id === now)); return row;
+        }) : [el('p', 'cd-hint cd-sheet-empty', '검색 결과가 없습니다.')]);
+    };
+    input.addEventListener('input', fill); fill();
+    fillSheet(name, [...(back ? [iconButton('back', '뒤로', back)] : []), list.length > 9 ? field : el('strong', 'cd-sheet-title', name)], [box], back, near);
+    sheet.box.classList.remove('cd-menu');
+}
+function promptButton() {
+    const picked = choiceOf(shownBot()).preset, node = button('', () => listPrompts(node), 'cd-note-button cd-prompt-button');
+    node.append(space?.fitting ? el('span', 'cd-spinner') : icon('sliders')); node.title = picked ? `프롬프트: ${picked}` : '프롬프트'; node.setAttribute('aria-label', node.title);
+    node.classList.toggle('cd-on', Boolean(picked)); node.disabled = isLocked() || Boolean(space?.fitting || space?.running || space?.waiting);
+    return node;
+}
+function listPrompts(near) {
+    const bot = shownBot(), pick = choiceOf(bot), manager = context().getPresetManager?.(), names = [...new Set(manager?.getAllPresets?.() ?? [])].filter(Boolean);
+    const profile = profiles().find(one => one.id === pick.profile);
+    pickOne({ name: '프롬프트', now: pick.preset ?? '', list: [{ id: '', name: profile?.preset ? '연결 프로필과 같게' : SAME, under: profile?.preset || manager?.getSelectedPresetName?.() || '' }, ...names.map(name => ({ id: name, name }))], near, done: id => apply(bot, { preset: id }) });
+}
+function showPersona(persona, near, back) {
     const ctx = context(), power = ctx.powerUserSettings, bot = shownBot(), tied = avatar => Boolean(power.persona_descriptions?.[avatar]?.connections?.some(one => one.id === bot?.avatar));
     const all = Object.entries(power.personas ?? {}).map(([avatar, name]) => ({ avatar, name: String(name || avatar), title: power.persona_descriptions?.[avatar]?.title || '' }));
     all.sort((a, b) => Number(b.avatar === persona.avatar) - Number(a.avatar === persona.avatar) || Number(tied(b.avatar)) - Number(tied(a.avatar)) || a.name.localeCompare(b.name));
@@ -2074,40 +2136,31 @@ function showPersona(persona, near) {
     const row = ({ avatar, name, title }) => {
         const now = avatar === persona.avatar, node = button('', () => {
             closeSheet();
-            if (!now) space?.pickPersona(avatar).catch(error => { console.error('[Sideleaf]', error); note(error.message, true); });
+            if (now) return;
+            choosePart(bot, { persona: avatar });
+            space?.pickPersona().catch(error => { console.error('[Sideleaf]', error); note(error.message, true); });
         }, 'cd-profile'), names = el('span', 'cd-brand-text'), image = personaImage(avatar), under = now && PERSONA_FROM[persona.how] || (tied(avatar) ? PERSONA_FROM.bot : title);
         image.loading = 'lazy'; names.append(el('span', '', name)); if (under) names.append(el('span', 'cd-subtitle', under));
         node.append(image, names); if (now) node.append(icon('check'));
         node.setAttribute('aria-pressed', String(now)); node.disabled = !now && Boolean(space?.running || space?.waiting); return node;
     };
+    const auto = button('자동으로 고르기', () => { closeSheet(); choosePart(bot, { persona: '' }); space?.pickPersona().catch(error => { console.error('[Sideleaf]', error); note(error.message, true); }); }, 'cd-profile');
+    auto.prepend(icon('refresh')); auto.disabled = Boolean(space?.running || space?.waiting);
     const fill = () => {
         const query = input.value.trim().toLocaleLowerCase(), found = all.filter(one => `${one.name} ${one.title}`.toLocaleLowerCase().includes(query));
-        list.replaceChildren(...found.length ? found.map(row) : [el('p', 'cd-hint cd-sheet-empty', '찾는 페르소나가 없습니다.')]);
+        list.replaceChildren(...!query && choiceOf(bot).persona ? [auto] : [], ...found.length ? found.map(row) : [el('p', 'cd-hint cd-sheet-empty', '찾는 페르소나가 없습니다.')]);
     };
     input.addEventListener('input', fill); fill();
-    fillSheet('페르소나', [all.length > 8 ? field : el('strong', 'cd-sheet-title', '페르소나')], [list], null, near);
+    fillSheet('페르소나', [iconButton('back', '뒤로', back), all.length > 8 ? field : el('strong', 'cd-sheet-title', '페르소나')], [list], back, near);
+    sheet.box.classList.remove('cd-menu');
 }
-function listProfiles(near) {
-    const now = pickedProfile(), rows = [{ id: '', name: '본 채팅과 같게' }, ...profiles()].map(({ id, name }) => {
-        const row = button(name, () => {
-            closeSheet();
-            if (id === now) return;
-            context().accountStorage?.setItem(PROFILE_KEY, id); render();
-            space?.use().catch(error => { console.error('[Sideleaf]', error); note(error.message, true); });
-        }, 'cd-profile');
-        row.setAttribute('aria-pressed', String(id === now)); if (id === now) row.append(icon('check'));
-        return row;
-    });
-    fillSheet('QR 연결 프로필', [el('strong', 'cd-sheet-title', 'QR 연결 프로필')], rows, null, near);
-}
-
 // The bot whose QR answered while 별지 was closed, until its results are seen.
 let arrived = null;
 let space = null, shell = null, quickSet = null, quickFind = null, quickSets = null;
 import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
 function spaceFor() {
     if (space) return space;
-    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), profile: pickedProfile, touched: () => openDock(false) });
+    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), choice: choiceOf, touched: () => openDock(false) });
     space.host = el('div', 'cd-space cd-parked');
     if (dialog) dialog.prepend(space.host);
     return space;
@@ -2263,6 +2316,7 @@ function quickDock(bot, groups) {
             }
         }
         lock();
+        lift.querySelector('.cd-prompt-button')?.replaceWith(promptButton());
         const empty = bar.querySelector('.cd-empty-space'), at = shownBot(); if (empty) empty.hidden = !(at && space?.showing(at) && !space.running && !space.waiting && space.count());
     };
     // Once in the page: back to where the lines were.
@@ -2284,7 +2338,7 @@ function quickDock(bot, groups) {
     });
     for (const name of ['pointerup', 'pointercancel']) panel.addEventListener(name, () => { from = null; });
     panel.addEventListener('click', event => { if (!swiped) return; swiped = false; event.preventDefault(); event.stopPropagation(); }, true);
-    fill(); lift.append(noteButton()); inner.append(bar, line); fold.append(inner); panel.append(lift, handle, fold); dock.append(panel);
+    fill(); lift.append(promptButton(), noteButton()); inner.append(bar, line); fold.append(inner); panel.append(lift, handle, fold); dock.append(panel);
     return dock;
 }
 
@@ -2471,9 +2525,10 @@ function addMessageButtons(measure = false) {
 const SETTINGS_KEY = 'sideleaf';
 const settings = () => {
     const all = context().extensionSettings;
-    if (!all) return { messageButton: true, scope: 'chat' };
+    if (!all) return { messageButton: true, qrSpace: true, scope: 'chat' };
     all[SETTINGS_KEY] ??= {};
     all[SETTINGS_KEY].messageButton ??= true;
+    all[SETTINGS_KEY].qrSpace ??= true;
     all[SETTINGS_KEY].scope ??= 'chat';
     return all[SETTINGS_KEY];
 };
@@ -2581,6 +2636,13 @@ function settingsScreen() {
     check.addEventListener('change', () => { settings().messageButton = check.checked; ctx.saveSettingsDebounced?.(); applySettings(); });
     toggle.append(check, el('span', '', '메시지 메뉴에 ★ 버튼 표시'));
     body.append(section('메시지 메뉴', toggle, el('p', 'cd-hint', '꺼도 별지 창의 ‘메시지 보관하기’에서 골라 보관할 수 있습니다.')));
+    const qrLabel = el('label', 'cd-toggle'), qrCheck = el('input'); qrCheck.type = 'checkbox'; qrCheck.checked = settings().qrSpace;
+    qrCheck.addEventListener('change', () => {
+        settings().qrSpace = qrCheck.checked; ctx.saveSettingsDebounced?.();
+        if (!qrCheck.checked) { arrived = null; updateWandIcon(); space?.drop(); }
+    });
+    qrLabel.append(qrCheck, el('span', '', 'QR 공간 사용'));
+    body.append(section('QR 공간', qrLabel, el('p', 'cd-hint', '끄면 QR 탭이 사라집니다. 보관한 QR 결과는 그대로 남습니다.')));
     const scopeChoice = (value, text, hint) => {
         const label = el('label', 'cd-toggle cd-choice');
         const radio = el('input'); radio.type = 'radio'; radio.name = 'sideleaf-scope'; radio.value = value; radio.checked = settings().scope === value;
@@ -2669,12 +2731,13 @@ function initialize() {
     for (const event of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MORE_MESSAGES_LOADED']) on(event, () => queueButtons(false));
     on('CHAT_CHANGED', () => { queueButtons(true); updateWandIcon(); });
     on('CHARACTER_RENAMED', (from, to) => { if (!from || !to || from === to) return;
+        moveChoices((avatar, chat) => [avatar === from ? to : avatar, chat]);
         keptResults.rename(from, to).catch(error => console.warn('[Sideleaf]', error));
         if (readNotes().some(note => note.bot === from)) writeNotes(readNotes().map(note => note.bot === from ? { ...note, bot: to } : note));
     });
     on('CHAT_RENAMED', data => {
         const [from, to] = [data?.oldFileName, data?.newFileName].map(name => String(name ?? '').replace(/\.jsonl$/, ''));
-        if (data?.avatarId && !data.groupId && from && to && from !== to) keptResults.renameChat(data.avatarId, from, to).then(() => { if (kept?.avatar === data.avatarId) kept = null; }, error => console.warn('[Sideleaf]', error));
+        if (data?.avatarId && !data.groupId && from && to && from !== to) moveChoices((avatar, chat) => [avatar, avatar === data.avatarId && chat === from ? to : chat]), keptResults.renameChat(data.avatarId, from, to).then(() => { if (kept?.avatar === data.avatarId) kept = null; }, error => console.warn('[Sideleaf]', error));
     });
     addMessageButtons(true);
     // Preview/dry-run generation also emits STARTED, sometimes without ENDED.

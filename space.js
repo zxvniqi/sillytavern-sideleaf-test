@@ -55,12 +55,12 @@ export class QrSpace {
     // context(): the main page's SillyTavern context. changed(): something to show has changed.
     // star(target, message, kept, body): keep a result (gives its id) or drop the kept one (gives '').
     // notes(avatar): the texts to add to what a quick reply sends, { end, start, four }.
-    // profile(): the id of the connection profile to use here, '' for the main page's connection. touched(): a tap in the frame.
-    constructor({ context, changed, star, notes, profile, touched }) {
-        this.context = context; this.changed = changed; this.star = star; this.notes = notes; this.profile = profile; this.touched = touched;
+    // choice(target): what was picked for a chat, { profile, model, source, preset, persona }; what is missing is as on the main page. touched(): a tap in the frame.
+    constructor({ context, changed, star, notes, choice, touched }) {
+        this.context = context; this.changed = changed; this.star = star; this.notes = notes; this.choice = choice; this.touched = touched;
         this.applied = ''; this.keys = {}; this.fitting = false; this.room = 0;
-        // worn: the persona picked here for a chat. asking: a popup is open in the frame.
-        this.worn = new Map(); this.asking = false;
+        // asking: a popup is open in the frame.
+        this.asking = false;
         this.host = null; this.frame = null; this.target = null; this.state = 'off'; this.error = '';
         this.running = null; this.waiting = null; this.tap = { from: 0, until: 0 }; this.reads = 0;
         this.old = new WeakSet(); this.tail = Promise.resolve(); this.opening = null;
@@ -84,13 +84,13 @@ export class QrSpace {
 
     open(target) {
         if (this.opening && targetKey(this.wanted) === targetKey(target)) return this.opening;
-        if (this.showing(target) && !this.opening && !this.stale()) return Promise.resolve();
+        if (this.showing(target) && !this.opening && !this.stale(target)) return Promise.resolve();
         this.wanted = target;
         const opening = this.queue(async () => {
             // Asked for another chat meanwhile: only the last one asked for is opened.
             if (targetKey(this.wanted) !== targetKey(target)) return;
             try {
-                if (!this.alive || this.stale()) await this.boot();
+                if (!this.alive || this.stale(target)) await this.boot();
                 if (!this.showing(target)) await this.show(target);
             } catch (error) {
                 console.error('[Sideleaf] QR space', error);
@@ -491,44 +491,102 @@ export class QrSpace {
 
     // ---- Following the main page ----
     // Only something the frame cannot take over while open asks for a new one.
-    stale() {
+    stale(target = this.target) {
         if (this.synced.api !== this.context().mainApi) return true;
         // Back from a profile of another kind of API, or one that could not connect.
-        if (!this.alive || !this.applied || this.wantedProfile()) return false;
+        if (!this.alive || !this.applied || this.wantedProfile(target)) return false;
         try { return this.inner.mainApi !== this.context().mainApi || this.inner.onlineStatus === 'no_connection' && this.context().onlineStatus !== 'no_connection'; } catch { return false; }
     }
-    // The profile picked for the space, if the main page still has it.
-    wantedProfile() {
-        const id = this.profile();
+    // The profile picked for a chat, if the main page still has it.
+    wantedProfile(target = this.target) {
+        const id = this.choice(target).profile;
         return id && this.context().extensionSettings.connectionManager?.profiles?.find(profile => profile.id === id) || null;
     }
-    // Puts the space on the profile picked for it, over the main page's settings. Returns whether anything changed.
+    // Puts the space on what was picked for its chat, over the main page's settings: the connection profile, then
+    // the prompt, then the model. Returns whether anything changed.
     async adapt() {
-        const profile = this.wantedProfile(), id = profile?.id ?? '';
-        if (id === this.applied) return false;
-        const epoch = this.epoch, from = Date.now(), W = this.window;
+        const profile = this.wantedProfile(), { preset = '', model = '', source = '' } = this.choice(this.target);
+        const text = preset ? await this.presetText(preset) : '', sign = profile || preset || model ? JSON.stringify([profile, preset, text, model, source]) : '';
+        if (sign === this.applied) return false;
+        const epoch = this.epoch, from = Date.now();
         while (!this.prepared(this.inner) && Date.now() - from < 10_000) { await wait(100); if (this.epoch !== epoch) return false; }
         if (this.applied) this.rebase();
         this.applied = '';
-        if (!id) return true;
+        if (!sign) return true;
+        this.fitting = true; this.changed();
+        try {
+            if (profile && !await this.connect(profile, epoch)) return false;
+            // Until all of it is in place, the next run starts over from the main page's settings.
+            this.applied = '?';
+            if (preset) await this.inside(this.prompt(preset, text));
+            if (model) this.setModel(model, source);
+            this.applied = sign;
+        } finally { this.fitting = false; this.changed(); }
+        return true;
+    }
+    async connect(profile, epoch) {
+        const id = profile.id, W = this.window;
         const select = W.document.getElementById('connection_profiles'), manager = this.inner.extensionSettings.connectionManager;
         if (!select || !manager?.profiles) throw new Error('연결 프로필을 쓸 수 없습니다.');
         const at = manager.profiles.findIndex(one => one.id === id);
         if (at < 0) manager.profiles.push(copy(profile)); else manager.profiles[at] = copy(profile);
         if (![...select.options].some(option => option.value === id)) select.append(new W.Option(profile.name, id));
-        this.models(); this.fitting = true; this.changed();
-        try {
-            const { eventSource: bus, eventTypes: types } = this.inner;
-            const done = new Promise(resolve => bus.once(types.CONNECTION_PROFILE_LOADED, () => resolve(true)));
-            select.value = id; select.dispatchEvent(new W.Event('change'));
-            if (!await this.inside(Promise.race([done, wait(30_000)]))) throw new Error('연결 프로필을 바꾸지 못했습니다.');
-            for (const since = Date.now(); this.inner.onlineStatus === 'no_connection' && Date.now() - since < 8_000;) { await wait(100); if (this.epoch !== epoch) return false; }
-            // SillyTavern settles for a name that looks alike when it does not find the model.
-            const model = profile.mode === 'cc' && this.inner.mainApi === 'openai' ? this.openai.getChatCompletionModel?.() : '';
-            if (profile.model && model && model !== profile.model) throw new Error("QR 공간에서 " + profile.model + " 모델을 찾지 못했습니다.");
-            this.applied = id;
-        } finally { this.fitting = false; this.changed(); }
+        this.models();
+        const { eventSource: bus, eventTypes: types } = this.inner;
+        const done = new Promise(resolve => bus.once(types.CONNECTION_PROFILE_LOADED, () => resolve(true)));
+        select.value = id; select.dispatchEvent(new W.Event('change'));
+        if (!await this.inside(Promise.race([done, wait(30_000)]))) throw new Error('연결 프로필을 바꾸지 못했습니다.');
+        for (const since = Date.now(); this.inner.onlineStatus === 'no_connection' && Date.now() - since < 8_000;) { await wait(100); if (this.epoch !== epoch) return false; }
+        // SillyTavern settles for a name that looks alike when it does not find the model.
+        const model = profile.mode === 'cc' && this.inner.mainApi === 'openai' ? this.openai.getChatCompletionModel?.() : '';
+        if (profile.model && model && model !== profile.model) throw new Error("QR 공간에서 " + profile.model + " 모델을 찾지 못했습니다.");
         return true;
+    }
+    // A saved prompt as the main page has it now: it may have been changed there since the frame opened.
+    async presetText(name) {
+        const { openai } = await this.modules, at = openai.openai_setting_names?.[name];
+        return at === undefined ? '' : JSON.stringify(openai.openai_settings[at]);
+    }
+    async prompt(name, text) {
+        const inner = this.inner, W = this.window, manager = inner.getPresetManager?.();
+        if (inner.mainApi === 'openai' && text) {
+            const { openai_setting_names: names, openai_settings: list } = this.openai;
+            if (names[name] === undefined) { names[name] = list.length; list.push(null); W.document.getElementById('settings_preset_openai').append(new W.Option(name, names[name])); }
+            list[names[name]] = W.JSON.parse(text);
+        }
+        const value = manager?.findPreset(name);
+        if (value === undefined) throw new Error(`「${name}」 프롬프트를 찾지 못했습니다.`);
+        // The prompt alone: the connection and model saved in it stay out.
+        const settings = inner.chatCompletionSettings, bound = settings.bind_preset_to_connection;
+        const told = new Promise(resolve => inner.eventSource.once(inner.eventTypes.PRESET_CHANGED, () => resolve(true)));
+        settings.bind_preset_to_connection = false;
+        try {
+            await manager.selectPreset(value);
+            if (!await Promise.race([told, wait(10_000)])) throw new Error('프롬프트를 바꾸지 못했습니다.');
+        } finally { settings.bind_preset_to_connection = bound; }
+    }
+    modelSelect() {
+        const source = this.inner.chatCompletionSettings.chat_completion_source;
+        return this.window.document.getElementById(`model_${source === 'makersuite' ? 'google' : source}_select`);
+    }
+    // What the connection in use here offers: { source, now, list }, or null where models are not picked by name.
+    modelList() {
+        try {
+            const select = this.state === 'ready' && this.inner.mainApi === 'openai' ? this.modelSelect() : null;
+            if (!select) return null;
+            const list = [...new Map([...select.options].filter(option => option.value).map(option => [option.value, option.text || option.value]))].map(([id, name]) => ({ id, name }));
+            return list.length ? { source: this.inner.chatCompletionSettings.chat_completion_source, now: this.openai.getChatCompletionModel(), list } : null;
+        } catch { return null; }
+    }
+    setModel(model, source) {
+        // Picked while another service was connected: it means nothing to this one.
+        if (this.inner.mainApi !== 'openai' || this.inner.chatCompletionSettings.chat_completion_source !== source) return;
+        const W = this.window, select = this.modelSelect();
+        if (select) {
+            if (![...select.options].some(option => option.value === model)) select.append(new W.Option(model, model));
+            W.jQuery(select).val(model).trigger('change');
+        }
+        if (this.openai.getChatCompletionModel() !== model) throw new Error(`QR 공간에서 ${model} 모델을 쓸 수 없습니다.`);
     }
     // Models an extension added to the main page's lists, which the space may start without.
     models() {
@@ -544,7 +602,7 @@ export class QrSpace {
         delete this.synced.ext.regex; delete this.synced.ext.connectionManager;
         this.keys = {}; this.sync();
     }
-    // Another profile was picked. During a run it waits for the next one.
+    // Something else was picked for the chat. During a run it waits for the next one.
     use() {
         if (!this.alive || this.state !== 'ready' || this.running || this.waiting) return Promise.resolve();
         if (this.stale()) return this.open(this.target);
@@ -572,19 +630,21 @@ export class QrSpace {
         } catch { return null; }
     }
     // Another persona for this chat, in the space only.
-    pickPersona(avatar) {
+    pickPersona() {
         if (!this.alive || this.state !== 'ready' || this.running || this.waiting) return Promise.resolve();
-        this.worn.set(targetKey(this.target), avatar);
         return this.queue(async () => {
             await this.inside(this.settling);
             if (this.state !== 'ready') return;
-            if (this.sync()) { await this.reload(); await this.inside(this.settling); }
-            if (await this.inside(this.wear())) { this.settled = false; this.settling = this.settle(); this.changed(); }
+            const again = this.sync(), own = !this.choice(this.target).persona, main = this.mainPersonas?.user_avatar;
+            // Back to the main page's, or to the one tied to the chat, which SillyTavern picks when it opens it.
+            if (own && main && main !== this.personas.user_avatar) await this.inside(this.personas.setUserAvatar(main, { toastPersonaNameChange: false }));
+            if (again || own) { await this.reload(); await this.inside(this.settling); }
+            if (await this.inside(this.wear()) || own) { this.settled = false; this.settling = this.settle(); this.changed(); }
         });
     }
     // SillyTavern goes back to the persona tied to a chat whenever it opens one.
     async wear() {
-        const avatar = this.worn.get(targetKey(this.target));
+        const avatar = this.choice(this.target).persona;
         if (!avatar || avatar === this.personas.user_avatar || !this.inner.powerUserSettings.personas?.[avatar]) return false;
         await this.personas.setUserAvatar(avatar, { toastPersonaNameChange: false });
         return true;
@@ -681,7 +741,7 @@ export class QrSpace {
                 // Made after the frame opened: a new frame has it. Once per change, in case it does not.
                 const more = absent && absent !== this.absent; this.absent = absent;
                 if (!mine || more && !once) { missing = true; this.drop(); this.set('off'); return; }
-                this.running = quick.label; this.waiting = null; this.source.start(quick.label); this.addNotes(); this.changed();
+                this.running = quick.label; this.waiting = null; this.tapped(); this.source.start(quick.label); this.addNotes(); this.changed();
                 try { await this.inside(mine.execute()); await this.idle(); }
                 // What follows at once, such as an automatic translation, still belongs to the run.
                 finally { this.running = null; this.leave(6_000); if (this.alive) this.source.end(); if (this.alive) { this.collect(); this.mark(); } this.changed(); }
@@ -690,6 +750,12 @@ export class QrSpace {
         if (!missing) return;
         if (once) throw new Error('QR을 찾지 못했습니다.');
         return this.run(target, quick, true);
+    }
+    // Extensions tell a quick reply the person tapped from one that runs by itself by the tap on its button.
+    tapped() {
+        const W = this.window, node = W.document.createElement('div');
+        node.className = 'qr--button'; node.hidden = true; W.document.body.append(node);
+        node.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true })); node.remove();
     }
     // The notes switched on for this bot, as extension prompts of the space. The system prompt they would go
     // behind may be switched off; they then go before the oldest messages instead.

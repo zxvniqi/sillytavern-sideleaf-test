@@ -444,11 +444,18 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-box .cd-sheet-head:has(> .cd-search-field) { padding: 8px 8px 4px; }
 #sideleaf-dialog .cd-box .cd-sheet-head > .cd-search-field { flex: 1; }
 #sideleaf-dialog .cd-persona-list { display: flex; flex-direction: column; }
+#sideleaf-dialog .cd-box.cd-menu { width: auto; min-width: 200px; max-width: min(320px, calc(100% - 28px)); }
+#sideleaf-dialog .cd-menu .cd-sheet-head { display: none; }
+#sideleaf-dialog .cd-menu .cd-sheet-body { padding: 6px; }
+#sideleaf-dialog .cd-more-row { justify-content: flex-start; gap: 12px; }
+#sideleaf-dialog .cd-more-row > .cd-icon { width: 20px; height: 20px; flex: 0 0 20px; color: var(--sl-muted); }
+#sideleaf-dialog .cd-more-row > .cd-avatar { width: 24px; height: 24px; flex-basis: 24px; margin: 0 -2px; }
+#sideleaf-dialog .cd-more-row > span { flex-shrink: 0; }
+#sideleaf-dialog .cd-more-row > .cd-more-value { flex: 1 1 0; min-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: end; font-size: .88em; color: var(--sl-muted); }
+#sideleaf-dialog .cd-face { position: relative; display: inline-flex; flex-shrink: 0; }
+#sideleaf-dialog .cd-face .cd-badge { position: absolute; right: -5px; bottom: -4px; width: 19px; height: 19px; flex-basis: 19px; border: 2px solid var(--sl-base, #1f2027); box-sizing: border-box; }
 #sideleaf-dialog .cd-persona-list .cd-profile { justify-content: flex-start; gap: 11px; min-height: 50px; }
 #sideleaf-dialog .cd-persona-list .cd-brand-text { flex: 1; min-width: 0; }
-#sideleaf-dialog .cd-persona .cd-avatar { width: 28px; height: 28px; flex-basis: 28px; }
-#sideleaf-dialog .cd-plug.cd-on { color: var(--sl-ink); background: var(--sl-tint); }
-#sideleaf-dialog .cd-plug .cd-spinner { width: 16px; height: 16px; border-width: 2px; }
 #sideleaf-dialog .cd-sheet-empty { padding: 18px 0; text-align: center; }
 #sideleaf-dialog .cd-chat-card { gap: 4px; padding: 11px 13px; border-radius: 12px; background: var(--sl-soft); }
 #sideleaf-dialog .cd-chat-said { line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -492,6 +499,9 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-lift > * { pointer-events: auto; background: color-mix(in srgb, var(--sl-base, #1f2027) 90%, var(--sl-fg)); border: 1px solid var(--sl-line); border-radius: 22px; box-shadow: 0 3px 12px #0002; }
 #sideleaf-dialog.cd-asking .cd-quick { height: 0; visibility: hidden; }
 #sideleaf-dialog .cd-note-button { position: relative; flex-shrink: 0; width: 44px; height: 44px; min-height: 44px; margin-left: auto; padding: 0; }
+#sideleaf-dialog .cd-prompt-button + .cd-note-button { margin-left: 0; }
+#sideleaf-dialog .cd-prompt-button.cd-on { color: var(--sl-base, #1f2027); background: var(--sl-ink); }
+#sideleaf-dialog .cd-prompt-button .cd-spinner { width: 16px; height: 16px; border-width: 2px; }
 #sideleaf-dialog .cd-note-button .cd-count { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; color: var(--sl-base, #1f2027); background: var(--sl-ink); }
 #sideleaf-dialog .cd-note-button:hover:not(:disabled) { background: color-mix(in srgb, var(--sl-base, #1f2027) 84%, var(--sl-fg)); }
 #sideleaf-dialog .cd-working { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 44px; padding: 0 14px; font-size: .88em; }

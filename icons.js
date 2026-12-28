@@ -5,6 +5,8 @@ const paths = {
     bolt: ['M13 3.5 5.5 13.5h6l-1 7 7.5-10h-6l1-7Z'],
     puzzle: ['M4.5 8.5h3.9a2.6 2.6 0 1 1 4.6 0h4v3.9a2.6 2.6 0 1 1 0 4.6v3.5H4.5Z'],
     stop: ['M7.5 6.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z'],
+    more: ['M5.5 12h.01M12 12h.01M18.5 12h.01'],
+    sliders: ['M4 7h9M17 7h3M4 12h3M11 12h9M4 17h8M16 17h4', 'M13 5v4M7 10v4M12 15v4'],
     plug: ['M8.5 3.5V8M15.5 3.5V8', 'M6 8h12v3.5a6 6 0 0 1-12 0V8Z', 'M12 17.5v3'],
     home: ['M4.5 11 12 4.5l7.5 6.5', 'M6.5 9.5v9h11v-9'],
     refresh: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3', 'M19.5 4v4.5H15'],
@@ -44,7 +46,7 @@ const paths = {
     chat: ['M5.2 5h13.6a1.7 1.7 0 0 1 1.7 1.7v8.1a1.7 1.7 0 0 1-1.7 1.7H10l-4.5 3.5v-3.5h-.3a1.7 1.7 0 0 1-1.7-1.7V6.7A1.7 1.7 0 0 1 5.2 5Z'],
     open: ['M13.5 4.5h6v6', 'M19.5 4.5 11 13', 'M17.5 13.5v4.3a1.7 1.7 0 0 1-1.7 1.7H6.2a1.7 1.7 0 0 1-1.7-1.7V8.2a1.7 1.7 0 0 1 1.7-1.7h4.3'],
 };
-const heavy = new Set(['grip']);
+const heavy = new Set(['grip', 'more']);
 // Filled shapes keep a thin same-colour stroke only to soften their corners.
 const filled = new Set(['star']);
 export function icon(name) {
