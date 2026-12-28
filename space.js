@@ -516,14 +516,14 @@ export class QrSpace {
         if (this.applied) this.rebase();
         this.applied = '';
         if (!sign) return true;
-        if (!base) { this.keep(''); this.flip(toggles); this.applied = sign; return true; }
+        if (!base) { this.based(''); this.flip(toggles); this.applied = sign; return true; }
         this.fitting = true; this.changed();
         try {
             if (profile && !await this.connect(profile, epoch)) return false;
             // Until all of it is in place, the next run starts over from the main page's settings.
             this.applied = '?';
             if (preset) await this.inside(this.prompt(preset, text));
-            this.keep(base); this.flip(toggles);
+            this.based(base); this.flip(toggles);
             this.applied = sign;
         } finally { this.fitting = false; this.changed(); }
         return true;
@@ -547,7 +547,7 @@ export class QrSpace {
         return true;
     }
     // The order and switches of the prompt's parts before any was switched here.
-    keep(base) { this.base = base; this.order = JSON.stringify(this.inner.chatCompletionSettings.prompt_order ?? []); }
+    based(base) { this.base = base; this.order = JSON.stringify(this.inner.chatCompletionSettings.prompt_order ?? []); }
     flip(toggles) {
         const order = this.window.JSON.parse(this.order), id = this.openai.promptManager?.configuration.promptOrder.dummyId ?? 100001;
         for (const part of order.find(one => String(one.character_id) === String(id))?.order ?? []) if (part.identifier in toggles) part.enabled = toggles[part.identifier];
