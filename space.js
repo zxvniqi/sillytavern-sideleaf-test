@@ -514,16 +514,27 @@ export class QrSpace {
         const at = manager.profiles.findIndex(one => one.id === id);
         if (at < 0) manager.profiles.push(copy(profile)); else manager.profiles[at] = copy(profile);
         if (![...select.options].some(option => option.value === id)) select.append(new W.Option(profile.name, id));
-        this.fitting = true; this.changed();
+        this.models(); this.fitting = true; this.changed();
         try {
             const { eventSource: bus, eventTypes: types } = this.inner;
             const done = new Promise(resolve => bus.once(types.CONNECTION_PROFILE_LOADED, () => resolve(true)));
             select.value = id; select.dispatchEvent(new W.Event('change'));
             if (!await this.inside(Promise.race([done, wait(30_000)]))) throw new Error('연결 프로필을 바꾸지 못했습니다.');
             for (const since = Date.now(); this.inner.onlineStatus === 'no_connection' && Date.now() - since < 8_000;) { await wait(100); if (this.epoch !== epoch) return false; }
+            // SillyTavern settles for a name that looks alike when it does not find the model.
+            const model = profile.mode === 'cc' && this.inner.mainApi === 'openai' ? this.openai.getChatCompletionModel?.() : '';
+            if (profile.model && model && model !== profile.model) throw new Error("QR 공간에서 " + profile.model + " 모델을 찾지 못했습니다.");
             this.applied = id;
         } finally { this.fitting = false; this.changed(); }
         return true;
+    }
+    // Models an extension added to the main page's lists, which the space may start without.
+    models() {
+        const D = this.window.document;
+        for (const from of document.querySelectorAll('select[id^="model_"]')) {
+            const to = D.getElementById(from.id), had = new Set([...to?.options ?? []].map(option => option.value));
+            if (to) for (const option of from.options) if (option.value && !had.has(option.value)) to.append(new this.window.Option(option.text, option.value));
+        }
     }
     // The main page's settings again, without what a profile changed.
     rebase() {
@@ -703,7 +714,7 @@ export class QrSpace {
     // ---- What the frame shows ----
     dress() {
         const W = this.window, D = W.document;
-        D.body.classList.add('sideleaf-space'); this.pad();
+        D.body.classList.add('sideleaf-space'); this.pad(); this.models();
         this.source = installQrSource(() => this.inner, { doc: D, active: () => Boolean(this.running) });
         const observer = new W.MutationObserver(() => this.mark());
         observer.observe(D.getElementById('chat'), { childList: true });

@@ -2211,7 +2211,7 @@ function quickDock(bot, groups) {
     // A tap on the handle, or a swipe up or down anywhere on the panel. A swipe is no tap on what it began on.
     let from = null, swiped = false;
     handle.type = 'button'; handle.addEventListener('click', () => openDock(!dockOpen));
-    panel.addEventListener('pointerdown', event => { swiped = false; from = event.target.closest('.cd-lift') ? null : event; });
+    panel.addEventListener('pointerdown', event => { swiped = false; from = event.target.closest('.cd-lift') ? null : event; if (event.target === handle) handle.setPointerCapture?.(event.pointerId); });
     panel.addEventListener('pointermove', event => {
         if (!from || event.pointerId !== from.pointerId) return;
         const x = event.clientX - from.clientX, y = event.clientY - from.clientY;
