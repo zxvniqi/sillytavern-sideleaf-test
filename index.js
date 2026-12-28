@@ -270,7 +270,8 @@ function setCounts(found) {
 function countAtLeast(avatar, count) { if (avatar && count > (keptCounts()[avatar] ?? 0)) setCounts({ [avatar]: count }); }
 function rememberCount() {
     const ctx = context(), bot = shownBot(ctx);
-    if (!bot || !manyChats(ctx) || others?.key !== othersKey(ctx) || others.status !== 'ready' || kept?.avatar !== bot.avatar || kept.status !== 'ready') return;
+    if (!bot || kept?.avatar !== bot.avatar || kept.status !== 'ready') return;
+    if (!manyChats(ctx) || others?.key !== othersKey(ctx) || others.status !== 'ready') { countAtLeast(bot.avatar, kept.items.length + (target ? 0 : storedCount(ctx))); return; }
     setCounts({ [bot.avatar]: others.items.length + kept.items.length + (target ? 0 : storedCount(ctx)) });
 }
 // Chat file names start with the character's name; chips show the rest.
@@ -656,7 +657,7 @@ function watchTheme() {
     const measure = () => {
         if (!dialog?.open) return;
         for (const [name, value] of Object.entries(chatAppearance(true))) dialog.style.setProperty(name, value);
-        applyChatStyles(measureChatStyles());
+        applyChatStyles(measureChatStyles()); space?.paint();
     };
     // Once soon, and again after slower theme scripts have repainted the messages.
     const refresh = () => { timers.forEach(clearTimeout); timers = [setTimeout(measure, 400), setTimeout(measure, 1800)]; };
@@ -2478,13 +2479,19 @@ function contrast(a, b) {
     return (light + 0.05) / (dark + 0.05);
 }
 
+// `tint` (a see-through colour) laid over a solid one.
+function blended(under, tint) {
+    const [r, g, b, a = 1] = (String(tint).match(/[\d.]+/g) || []).map(Number), below = (under.match(/[\d.]+/g) || []).map(Number);
+    return `rgb(${[r, g, b].map((value, i) => Math.round(value * a + below[i] * (1 - a))).join(', ')})`;
+}
+
 // Reading space follows the live chat's computed font and background (read only; open() applies them).
 function chatAppearance(settle = false) {
     const chat = document.querySelector('#chat');
     if (!chat) return {};
     const text = getComputedStyle(chat.querySelector('.mes_text') || chat);
     const out = {'--sl-chat-color':text.color, '--sl-chat-font':text.fontFamily, '--sl-chat-size':text.fontSize, '--sl-chat-line':text.lineHeight, '--sl-chat-spacing':text.letterSpacing};
-    const layers = [];
+    const layers = [], tints = [];
     let color = '';
     for (let node = chat; node; node = node.parentElement) {
         const style = getComputedStyle(node);
@@ -2492,16 +2499,20 @@ function chatAppearance(settle = false) {
         if (style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent') {
             layers.push(`linear-gradient(${style.backgroundColor}, ${style.backgroundColor})`);
             if (!style.backgroundColor.startsWith('rgba')) { color = style.backgroundColor; break; }
+            tints.unshift(style.backgroundColor);
         }
     }
     const background = document.querySelector('#bg1');
     if (!color && background) { const style = getComputedStyle(background); if (style.backgroundImage !== 'none') layers.push(style.backgroundImage); color = style.backgroundColor; }
     // Themes with see-through panels (the chat shows a wallpaper) leave no solid colour to find. The text
-    // colour then decides: a light page behind dark text and the other way round, so it always reads.
+    // colour then decides: a light page behind dark text and the other way round, so it always reads, with
+    // the theme's own see-through colours over it as long as it still does.
     const opaque = color && !/^(?:transparent|rgba\(.*,\s*0(?:\.\d+)?\))$/.test(color);
     const readable = opaque && contrast(color, text.color) >= 3;
     if (!readable) {
-        color = luminance(text.color) < 0.35 ? '#f5f2ec' : '#1f2027';
+        color = luminance(text.color) < 0.35 ? 'rgb(245, 242, 236)' : 'rgb(31, 32, 39)';
+        const tinted = tints.filter(tint => tint.startsWith('rgba(')).reduce(blended, color);
+        if (contrast(tinted, text.color) >= 3) color = tinted;
         layers.length = 0; // the translucent layers were part of what made it unreadable
     }
     out['--sl-base'] = color;
