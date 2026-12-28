@@ -448,7 +448,7 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-prompt-name { flex: 1 1 0; min-width: 0; min-height: 34px; font-size: .88em; padding: 0 8px; justify-content: flex-start; gap: 6px; font-weight: 700; }
 #sideleaf-dialog .cd-prompt-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sideleaf-dialog .cd-prompt-name > .cd-icon { flex-shrink: 0; width: 18px; height: 18px; color: var(--sl-muted); }
-#sideleaf-dialog .cd-persona-list .cd-part { justify-content: space-between; gap: 10px; min-height: 34px; padding: 5px 8px; }
+#sideleaf-dialog .cd-box .cd-persona-list .cd-part { justify-content: space-between; gap: 10px; min-height: 34px; padding: 5px 8px; }
 #sideleaf-dialog .cd-box .cd-persona-list .cd-profile { font-size: .84em; }
 #sideleaf-dialog .cd-box .cd-persona-list .cd-profile:not(.cd-part) { min-height: 38px; padding: 5px 8px; }
 #sideleaf-dialog .cd-box .cd-search-field { min-height: 34px; font-size: .88em; }
