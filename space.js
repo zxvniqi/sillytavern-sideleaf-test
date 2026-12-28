@@ -28,6 +28,9 @@ const SHARED_STORAGE = key => key.startsWith('gemini_cost_');
 const LOOKS = ['bubblechat', 'documentstyle', 'no-blur', 'noShadows', 'reduced-motion', 'big-avatars', 'square-avatars', 'rounded-avatars',
     'no-timer', 'no-timestamps', 'no-modelIcons', 'no-tokenCount', 'no-mesIDDisplay', 'expandMessageActions'];
 
+// Values that go with the window or with the bot in it: the frame has its own.
+const OWN = /^--(?:doc-height|eb-auto-)/;
+
 // Only the results show: the chat before them, and the bars, panels and input around them belong to the main page.
 const STYLE = `
 #top-bar, #top-settings-holder, #form_sheld, #left-nav-panel, #right-nav-panel, #expression-wrapper, #visual-novel-wrapper, #loader, #preloader,
@@ -824,7 +827,7 @@ export class QrSpace {
         if (!this.alive || !this.window?.document?.body) return;
         const D = this.window.document, theme = document.getElementById('custom-style'), mine = D.getElementById('custom-style');
         if (theme && mine && mine.textContent !== theme.textContent) mine.textContent = theme.textContent;
-        const from = document.documentElement.style, to = D.documentElement.style, names = [...from].filter(name => name.startsWith('--'));
+        const from = document.documentElement.style, to = D.documentElement.style, names = [...from].filter(name => name.startsWith('--') && !OWN.test(name));
         // Values the last theme set and this one does not are taken back.
         for (const name of this.painted || []) if (!names.includes(name)) to.removeProperty(name);
         for (const name of names) to.setProperty(name, from.getPropertyValue(name));
