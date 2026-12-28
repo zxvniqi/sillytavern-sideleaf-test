@@ -1,4 +1,4 @@
-import { copy, follow, guardStorage, guardWindow, usedFiles } from './space-guard.js';
+import { copy, follow, guardKinds, guardStorage, guardWindow, usedFiles, watcher } from './space-guard.js';
 import { installQrSource } from './qr-source.js';
 import { gatherExtensions, gatherSettings, gatherVersion, openModules } from './space-settings.js';
 
@@ -317,7 +317,7 @@ export class QrSpace {
                 if (path === '/api/secrets/rotate') try { const { key, id } = JSON.parse(body); this.keys[key] = id; } catch { /* not ours */ }
             },
         };
-        guardWindow(W, rules);
+        guardKinds(W); guardWindow(W, rules);
         guardStorage(W, SHARED_STORAGE, this.layers);
         // An extension that looks for SillyTavern in the page above would work on the main page's chat.
         Object.defineProperty(W, 'parent', { value: W, configurable: true, writable: true });
@@ -338,7 +338,7 @@ export class QrSpace {
         const doc = W.document, inside = node => { if (node.nodeName === 'IFRAME') this.guardInner(node, rules); };
         this.hear(doc);
         doc.querySelectorAll('iframe').forEach(inside);
-        new W.MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) { inside(node); node.querySelectorAll?.('iframe').forEach(inside); } })
+        watcher(W, nodes => { for (const node of nodes) { inside(node); node.querySelectorAll?.('iframe').forEach(inside); } })
             .observe(doc, { childList: true, subtree: true });
     }
     // Scripts in message frames have a fetch of their own.
@@ -348,7 +348,7 @@ export class QrSpace {
             try {
                 const W = frame.contentWindow;
                 if (!W?.document) return;
-                if (!W.__sideleafGuard) { W.__sideleafGuard = true; guardWindow(W, rules); guardStorage(W, SHARED_STORAGE, this.layers); }
+                if (!W.__sideleafGuard) { W.__sideleafGuard = true; guardKinds(W); guardWindow(W, rules); guardStorage(W, SHARED_STORAGE, this.layers); }
                 if (W.document !== page) { page = W.document; this.watchPage(W, rules); }
             } catch { /* another origin: it cannot reach this server's data */ }
         };

@@ -170,3 +170,22 @@ export function guardStorage(W, through, layers = { local: new Map(), session: n
         records.clear = function () { return kept(this) ? get.call(this, '') : clear.call(this); };
     }
 }
+
+// The browser ties a page element to the window whose script touches it first. One touched from the main page
+// would no longer count as an HTMLElement in the space, and SillyTavern would not write an answer into it.
+// Two remedies: watchers whose callback belongs to the window itself, and a check that knows both windows' kinds.
+export function watcher(W, act) {
+    let callback = act;
+    try { callback = W.Function('act', 'return records => { const added = []; for (const record of records) for (const node of record.addedNodes) added.push(node); act(added); }')(act); }
+    catch { callback = records => act(records.flatMap(record => [...record.addedNodes])); }
+    return new W.MutationObserver(callback);
+}
+export function guardKinds(W, main = globalThis) {
+    const root = W.EventTarget, plain = W.Function.prototype[Symbol.hasInstance];
+    if (!root || W === main) return;
+    Object.defineProperty(root, Symbol.hasInstance, { configurable: true, value(node) {
+        if (plain.call(this, node)) return true;
+        const twin = this?.name && W[this.name] === this ? main[this.name] : null;
+        return typeof twin === 'function' && twin !== this && plain.call(twin, node);
+    } });
+}
