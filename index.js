@@ -2191,15 +2191,14 @@ async function showPrompt(near) {
     let parts;
     try { parts = await promptParts(prompt); } catch (error) { console.error('[Sideleaf]', error); note('프롬프트를 불러오지 못했습니다.', true); return; }
     if (!dialog?.isConnected || targetKey(shownBot()) !== targetKey(bot)) return;
-    const box = el('div', 'cd-persona-list'), field = el('label', 'cd-search-field'), input = el('input', 'cd-search');
-    input.type = 'search'; input.placeholder = '항목 검색'; input.setAttribute('aria-label', input.placeholder); field.append(icon('search'), input);
+    const box = el('div', 'cd-persona-list');
     const pick = button('', () => listPrompts(near, () => showPrompt(near)), 'cd-prompt-name'); pick.title = '프롬프트 바꾸기';
     pick.append(el('span', '', prompt.name || '프롬프트'), icon('down'));
     const reset = iconButton('restore', '원래대로', () => { chooseToggles(bot, prompt.name, {}); fill(); });
     const fill = () => {
-        const query = input.value.trim().toLocaleLowerCase(), found = parts.filter(one => one.name.toLocaleLowerCase().includes(query)), own = togglesOf(bot);
+        const own = togglesOf(bot);
         reset.hidden = !Object.keys(own).length;
-        box.replaceChildren(...found.length ? found.map(part => {
+        box.replaceChildren(...parts.length ? parts.map(part => {
             const row = button('', () => {
                 const next = { ...togglesOf(bot) }, on = row.getAttribute('aria-checked') !== 'true';
                 if (on === part.on) delete next[part.id]; else next[part.id] = on;
@@ -2208,10 +2207,10 @@ async function showPrompt(near) {
             const paint = on => { row.setAttribute('aria-checked', String(on)); row.classList.toggle('cd-part-own', on !== part.on); };
             row.setAttribute('role', 'switch'); row.append(el('span', '', part.name), el('span', 'cd-switch')); paint(own[part.id] ?? part.on);
             return row;
-        }) : [el('p', 'cd-hint cd-sheet-empty', query ? '검색 결과가 없습니다.' : '켜고 끌 항목이 없습니다.')]);
+        }) : [el('p', 'cd-hint cd-sheet-empty', '켜고 끌 항목이 없습니다.')]);
     };
-    input.addEventListener('input', fill); fill();
-    fillSheet('프롬프트', [pick, reset, ...(parts.length > 9 ? [field] : [])], [box], null, near);
+    fill();
+    fillSheet('프롬프트', [pick, reset], [box], null, near);
     sheet.box.classList.remove('cd-menu'); sheet.box.classList.add('cd-parts');
 }
 function listPrompts(near, back = null) {

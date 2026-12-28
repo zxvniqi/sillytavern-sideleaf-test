@@ -443,8 +443,7 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-profile .cd-icon { color: var(--sl-ink); }
 #sideleaf-dialog .cd-box .cd-sheet-head:has(> .cd-search-field) { padding: 8px 8px 4px; }
 #sideleaf-dialog .cd-box .cd-sheet-head > .cd-search-field { flex: 1; }
-#sideleaf-dialog .cd-parts .cd-sheet-head { flex-wrap: wrap; gap: 4px; padding: 6px 8px 4px; }
-#sideleaf-dialog .cd-parts .cd-sheet-head > .cd-search-field { flex: 1 0 100%; }
+#sideleaf-dialog .cd-parts .cd-sheet-head { gap: 4px; padding: 6px 8px 4px; }
 #sideleaf-dialog .cd-prompt-name { flex: 1 1 0; min-width: 0; min-height: 34px; font-size: .88em; padding: 0 8px; justify-content: flex-start; gap: 6px; font-weight: 700; }
 #sideleaf-dialog .cd-prompt-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sideleaf-dialog .cd-prompt-name > .cd-icon { flex-shrink: 0; width: 18px; height: 18px; color: var(--sl-muted); }

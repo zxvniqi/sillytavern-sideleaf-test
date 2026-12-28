@@ -27,7 +27,9 @@ export function chatText(raw, limit = 180, show = null) {
     const cut = text => text.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
         .replace(/<(think(?:ing)?|reasoning|style|script|details|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ').replace(/```[\s\S]*?(?:```|$)/g, ' ');
     const html = /^(?:a|b|i|u|s|p|em|strong|span|div|font|center|small|big|sub|sup|mark|q|blockquote|ul|ol|li|h[1-6]|section|article|table|tbody|thead|tr|td|th|ruby|rt|rb|del|ins|main|header|footer|label)$/i;
-    const own = text => text.replace(/<([A-Za-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/g, (all, tag) => html.test(tag) ? all : ' ');
+    const own = text => text.replace(/<([A-Za-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/g, (all, tag) => html.test(tag) ? all : ' ')
+        // [HUD|a|b] and [BAR]…[/BAR] are drawn as panels too.
+        .replace(/\[(?!(?:color|size|center|quote)\b)([A-Za-z]\w{3,})\][\s\S]*?\[\/\1\]/gi, ' ').replace(/\[[A-Za-z]\w*(?:\|[^\]|]*){2,}\]/g, ' ');
     const story = cut(String(raw ?? '')), bare = own(story);
     return [...(show ? [own(cut(show(bare)))] : []), bare, story, String(raw ?? '')].map(plain).find(text => text.length >= 12)?.slice(0, limit) ?? plain(story).slice(0, limit);
 }
