@@ -635,12 +635,18 @@ export class QrSpace {
         return this.queue(async () => {
             await this.inside(this.settling);
             if (this.state !== 'ready') return;
-            const again = this.sync(), own = !this.choice(this.target).persona, main = this.mainPersonas?.user_avatar;
-            // Back to the main page's, or to the one tied to the chat, which SillyTavern picks when it opens it.
-            if (own && main && main !== this.personas.user_avatar) await this.inside(this.personas.setUserAvatar(main, { toastPersonaNameChange: false }));
+            const again = this.sync(), own = !this.choice(this.target).persona;
             if (again || own) { await this.reload(); await this.inside(this.settling); }
+            // SillyTavern looks for the persona tied to a chat only when it goes from one chat to another.
+            if (own && this.tied() && this.tied() !== this.personas.user_avatar) await this.inside(this.personas.setUserAvatar(this.tied(), { toastPersonaNameChange: false }));
             if (await this.inside(this.wear()) || own) { this.settled = false; this.settling = this.settle(); this.changed(); }
         });
+    }
+    // The persona SillyTavern would pick for the chat: its own, its bot's, the default one, or the main page's.
+    tied() {
+        const { chatMetadata: chat, powerUserSettings: power } = this.inner;
+        const all = [chat?.persona, ...Object.entries(power.persona_descriptions ?? {}).filter(([, one]) => one?.connections?.some(link => link.id === this.target.avatar)).map(([avatar]) => avatar), power.default_persona, this.mainPersonas?.user_avatar];
+        return all.find(avatar => avatar && power.personas?.[avatar]);
     }
     // SillyTavern goes back to the persona tied to a chat whenever it opens one.
     async wear() {
