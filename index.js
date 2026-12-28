@@ -2048,13 +2048,13 @@ function editNote(note) {
 }
 
 // ---- Persona and connection of the QR space, in the header ----
-// Picked for the QR of one chat: connection profile, model (with its service), prompt, persona. What is missing is as in the main chat.
+// Picked for the QR of one chat: connection profile, prompt, its parts switched on or off (by prompt), persona. What is missing is as in the main chat.
 const CHOICES_KEY = 'sideleaf.qrChats';
 const profiles = () => [...(context().extensionSettings?.connectionManager?.profiles ?? [])].filter(one => one?.id && one.name).sort((a, b) => a.name.localeCompare(b.name));
 function readChoices() { try { const all = JSON.parse(context().accountStorage?.getItem(CHOICES_KEY) || '{}'); return all && typeof all === 'object' && !Array.isArray(all) ? all : {}; } catch { return {}; } }
 const choiceOf = bot => bot && readChoices()[targetKey(bot)] || {};
 function choosePart(bot, part) {
-    const all = readChoices(), key = targetKey(bot), next = Object.fromEntries(Object.entries({ ...all[key], ...part }).filter(([, value]) => value));
+    const all = readChoices(), key = targetKey(bot), next = Object.fromEntries(Object.entries({ ...all[key], ...part, model: '', source: '' }).filter(([, value]) => value));
     delete all[key]; if (Object.keys(next).length) all[key] = next;
     // The chats changed longest ago go first.
     context().accountStorage?.setItem(CHOICES_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-300))));
@@ -2085,13 +2085,7 @@ function spaceRows(bot, persona) {
     const again = () => { const now = space?.showing(bot) ? space.persona() : null; return near => showMore(spaceRows(bot, now), near); };
     if (persona) out.push({ image: personaImage(persona.avatar), name: '페르소나', value: persona.name, off, run: near => showPersona(persona, near, () => again()(near)) });
     if (profiles().length && !context().extensionSettings.disabledExtensions?.includes('connection-manager')) out.push({ icon: 'plug', name: '연결 프로필', off, value: profiles().find(one => one.id === pick.profile)?.name ?? SAME,
-        run: near => pickOne({ name: '연결 프로필', now: pick.profile ?? '', list: [{ id: '', name: SAME }, ...profiles()], near, back: () => again()(near), done: id => apply(bot, { profile: id, model: '', source: '' }) }) });
-    const models = space?.showing(bot) ? space.modelList() : null;
-    if (models) {
-        const own = pick.model && pick.source === models.source ? pick.model : '';
-        out.push({ icon: 'layers', name: '모델', off, value: models.now || SAME,
-            run: near => pickOne({ name: '모델', now: own, list: [{ id: '', name: pick.profile ? '연결 프로필과 같게' : SAME }, ...models.list], near, back: () => again()(near), done: id => apply(bot, { model: id, source: id ? models.source : '' }) }) });
-    }
+        run: near => pickOne({ name: '연결 프로필', now: pick.profile ?? '', list: [{ id: '', name: SAME }, ...profiles().map(({ id, name, model }) => ({ id, name, under: model }))], near, back: () => again()(near), done: id => apply(bot, { profile: id }) }) });
     return out;
 }
 function apply(bot, part) {
@@ -2104,7 +2098,7 @@ function pickOne({ name, now, list, near, back = null, done }) {
     input.type = 'search'; input.placeholder = `${name} 검색`; input.setAttribute('aria-label', input.placeholder); field.append(icon('search'), input);
     const rows = [...list.slice(0, 1), ...list.slice(1).filter(one => one.id === now), ...list.slice(1).filter(one => one.id !== now)];
     const fill = () => {
-        const query = input.value.trim().toLocaleLowerCase(), found = rows.filter(one => one.name.toLocaleLowerCase().includes(query));
+        const query = input.value.trim().toLocaleLowerCase(), found = rows.filter(one => `${one.name} ${one.under ?? ''}`.toLocaleLowerCase().includes(query));
         box.replaceChildren(...found.length ? found.map(one => {
             const row = button('', () => { closeSheet(); if (one.id !== now) done(one.id); }, 'cd-profile'), names = el('span', 'cd-brand-text');
             names.append(el('span', '', one.name)); if (one.under) names.append(el('span', 'cd-subtitle', one.under));
@@ -2116,16 +2110,68 @@ function pickOne({ name, now, list, near, back = null, done }) {
     fillSheet(name, [...(back ? [iconButton('back', '뒤로', back)] : []), list.length > 9 ? field : el('strong', 'cd-sheet-title', name)], [box], back, near);
     sheet.box.classList.remove('cd-menu');
 }
+// The prompt the QR of a chat uses: { name, saved }. Not saved: the one in use in the main chat, as it stands there.
+function promptOf(bot) {
+    const pick = choiceOf(bot), profile = profiles().find(one => one.id === pick.profile);
+    const own = pick.preset || profile?.mode === 'cc' && !profile.exclude?.includes('preset') && profile.preset || '';
+    return { name: own || context().getPresetManager?.('openai')?.getSelectedPresetName?.() || '', saved: Boolean(own) };
+}
+const togglesOf = bot => choiceOf(bot).toggles?.[promptOf(bot).name] ?? {};
+function chooseToggles(bot, name, toggles) {
+    const all = { ...choiceOf(bot).toggles, [name]: toggles };
+    if (!Object.keys(toggles).length) delete all[name];
+    choosePart(bot, { toggles: Object.keys(all).length ? all : '' });
+    dialog?.querySelector('.cd-prompt-button')?.replaceWith(promptButton());
+}
+async function promptParts({ name, saved }) {
+    const openai = await import('../../../openai.js'), manager = openai.promptManager, id = String(manager?.configuration.promptOrder.dummyId ?? 100001);
+    const from = saved ? openai.openai_settings[openai.openai_setting_names[name]] : openai.oai_settings;
+    const texts = new Map((from?.prompts ?? []).map(one => [one.identifier, one]));
+    return (from?.prompt_order?.find(one => String(one.character_id) === id)?.order ?? []).map(({ identifier, enabled }) => ({ id: identifier, on: Boolean(enabled), prompt: texts.get(identifier) }))
+        .filter(({ prompt }) => prompt && (manager?.isPromptToggleAllowed?.(prompt) ?? true)).map(({ id, on, prompt }) => ({ id, on, name: prompt.name || id }));
+}
 function promptButton() {
-    const picked = choiceOf(shownBot()).preset, node = button('', () => listPrompts(node), 'cd-note-button cd-prompt-button');
+    const bot = shownBot(), picked = choiceOf(bot).preset, own = Boolean(picked || Object.keys(togglesOf(bot)).length), node = button('', () => showPrompt(node), 'cd-note-button cd-prompt-button');
     node.append(space?.fitting ? el('span', 'cd-spinner') : icon('sliders')); node.title = picked ? `프롬프트: ${picked}` : '프롬프트'; node.setAttribute('aria-label', node.title);
-    node.classList.toggle('cd-on', Boolean(picked)); node.disabled = isLocked() || Boolean(space?.fitting || space?.running || space?.waiting);
+    node.classList.toggle('cd-on', own); node.disabled = isLocked() || Boolean(space?.fitting || space?.running || space?.waiting);
     return node;
 }
-function listPrompts(near) {
+// The parts of the prompt, each with a switch of its own for this chat's QR.
+async function showPrompt(near) {
+    if (context().mainApi !== 'openai' && !choiceOf(shownBot()).profile) { listPrompts(near); return; }
+    const bot = shownBot(), prompt = promptOf(bot);
+    let parts;
+    try { parts = await promptParts(prompt); } catch (error) { console.error('[Sideleaf]', error); note('프롬프트를 불러오지 못했습니다.', true); return; }
+    if (!dialog?.isConnected || targetKey(shownBot()) !== targetKey(bot)) return;
+    const box = el('div', 'cd-persona-list'), field = el('label', 'cd-search-field'), input = el('input', 'cd-search');
+    input.type = 'search'; input.placeholder = '항목 검색'; input.setAttribute('aria-label', input.placeholder); field.append(icon('search'), input);
+    const pick = button('', () => listPrompts(near, () => showPrompt(near)), 'cd-prompt-name'); pick.title = '프롬프트 바꾸기';
+    pick.append(el('span', '', prompt.name || '프롬프트'), icon('down'));
+    const reset = iconButton('restore', '원래대로', () => { chooseToggles(bot, prompt.name, {}); fill(); });
+    const fill = () => {
+        const query = input.value.trim().toLocaleLowerCase(), found = parts.filter(one => one.name.toLocaleLowerCase().includes(query)), own = togglesOf(bot);
+        reset.hidden = !Object.keys(own).length;
+        box.replaceChildren(...found.length ? found.map(part => {
+            const row = button('', () => {
+                const next = { ...togglesOf(bot) }, on = row.getAttribute('aria-checked') !== 'true';
+                if (on === part.on) delete next[part.id]; else next[part.id] = on;
+                chooseToggles(bot, prompt.name, next); paint(on); reset.hidden = !Object.keys(next).length;
+            }, 'cd-profile cd-part');
+            const paint = on => { row.setAttribute('aria-checked', String(on)); row.classList.toggle('cd-part-own', on !== part.on); };
+            row.setAttribute('role', 'switch'); row.append(el('span', '', part.name), el('span', 'cd-switch')); paint(own[part.id] ?? part.on);
+            return row;
+        }) : [el('p', 'cd-hint cd-sheet-empty', query ? '검색 결과가 없습니다.' : '켜고 끌 항목이 없습니다.')]);
+    };
+    input.addEventListener('input', fill); fill();
+    fillSheet('프롬프트', [pick, reset, ...(parts.length > 9 ? [field] : [])], [box], null, near);
+    sheet.box.classList.remove('cd-menu'); sheet.box.classList.add('cd-parts');
+}
+function listPrompts(near, back = null) {
     const bot = shownBot(), pick = choiceOf(bot), manager = context().getPresetManager?.(), names = [...new Set(manager?.getAllPresets?.() ?? [])].filter(Boolean);
     const profile = profiles().find(one => one.id === pick.profile);
-    pickOne({ name: '프롬프트', now: pick.preset ?? '', list: [{ id: '', name: profile?.preset ? '연결 프로필과 같게' : SAME, under: profile?.preset || manager?.getSelectedPresetName?.() || '' }, ...names.map(name => ({ id: name, name }))], near, done: id => apply(bot, { preset: id }) });
+    pickOne({ name: '프롬프트', now: pick.preset ?? '', list: [{ id: '', name: profile?.preset ? '연결 프로필과 같게' : SAME, under: profile?.preset || manager?.getSelectedPresetName?.() || '' }, ...names.map(name => ({ id: name, name }))], near, back,
+        done: id => { apply(bot, { preset: id }); if (back) showPrompt(dialog.querySelector('.cd-prompt-button')); } });
+    sheet.box.classList.remove('cd-parts');
 }
 function showPersona(persona, near, back) {
     const ctx = context(), power = ctx.powerUserSettings, bot = shownBot(), tied = avatar => Boolean(power.persona_descriptions?.[avatar]?.connections?.some(one => one.id === bot?.avatar));
@@ -2160,7 +2206,7 @@ let space = null, shell = null, quickSet = null, quickFind = null, quickSets = n
 import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
 function spaceFor() {
     if (space) return space;
-    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), choice: choiceOf, touched: () => openDock(false) });
+    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), choice: bot => ({ ...choiceOf(bot), toggles: bot ? togglesOf(bot) : {} }), touched: () => openDock(false) });
     space.host = el('div', 'cd-space cd-parked');
     if (dialog) dialog.prepend(space.host);
     return space;

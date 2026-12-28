@@ -55,7 +55,7 @@ export class QrSpace {
     // context(): the main page's SillyTavern context. changed(): something to show has changed.
     // star(target, message, kept, body): keep a result (gives its id) or drop the kept one (gives '').
     // notes(avatar): the texts to add to what a quick reply sends, { end, start, four }.
-    // choice(target): what was picked for a chat, { profile, model, source, preset, persona }; what is missing is as on the main page. touched(): a tap in the frame.
+    // choice(target): what was picked for a chat, { profile, preset, toggles, persona }; what is missing is as on the main page. touched(): a tap in the frame.
     constructor({ context, changed, star, notes, choice, touched }) {
         this.context = context; this.changed = changed; this.star = star; this.notes = notes; this.choice = choice; this.touched = touched;
         this.applied = ''; this.keys = {}; this.fitting = false; this.room = 0;
@@ -503,23 +503,27 @@ export class QrSpace {
         return id && this.context().extensionSettings.connectionManager?.profiles?.find(profile => profile.id === id) || null;
     }
     // Puts the space on what was picked for its chat, over the main page's settings: the connection profile, then
-    // the prompt, then the model. Returns whether anything changed.
+    // the prompt, then its parts switched on or off. Returns whether anything changed.
     async adapt() {
-        const profile = this.wantedProfile(), { preset = '', model = '', source = '' } = this.choice(this.target);
-        const text = preset ? await this.presetText(preset) : '', sign = profile || preset || model ? JSON.stringify([profile, preset, text, model, source]) : '';
+        const profile = this.wantedProfile(), { preset = '', toggles = {} } = this.choice(this.target);
+        const text = preset ? await this.presetText(preset) : '', base = profile || preset ? JSON.stringify([profile, preset, text]) : '';
+        const sign = base || Object.keys(toggles).length ? JSON.stringify([base, toggles]) : '';
         if (sign === this.applied) return false;
+        // Only the switches differ from what is in place.
+        if (this.applied && this.applied !== '?' && base === this.base) { this.flip(toggles); this.applied = sign; return true; }
         const epoch = this.epoch, from = Date.now();
         while (!this.prepared(this.inner) && Date.now() - from < 10_000) { await wait(100); if (this.epoch !== epoch) return false; }
         if (this.applied) this.rebase();
         this.applied = '';
         if (!sign) return true;
+        if (!base) { this.keep(''); this.flip(toggles); this.applied = sign; return true; }
         this.fitting = true; this.changed();
         try {
             if (profile && !await this.connect(profile, epoch)) return false;
             // Until all of it is in place, the next run starts over from the main page's settings.
             this.applied = '?';
             if (preset) await this.inside(this.prompt(preset, text));
-            if (model) this.setModel(model, source);
+            this.keep(base); this.flip(toggles);
             this.applied = sign;
         } finally { this.fitting = false; this.changed(); }
         return true;
@@ -541,6 +545,13 @@ export class QrSpace {
         const model = profile.mode === 'cc' && this.inner.mainApi === 'openai' ? this.openai.getChatCompletionModel?.() : '';
         if (profile.model && model && model !== profile.model) throw new Error("QR 공간에서 " + profile.model + " 모델을 찾지 못했습니다.");
         return true;
+    }
+    // The order and switches of the prompt's parts before any was switched here.
+    keep(base) { this.base = base; this.order = JSON.stringify(this.inner.chatCompletionSettings.prompt_order ?? []); }
+    flip(toggles) {
+        const order = this.window.JSON.parse(this.order), id = this.openai.promptManager?.configuration.promptOrder.dummyId ?? 100001;
+        for (const part of order.find(one => String(one.character_id) === String(id))?.order ?? []) if (part.identifier in toggles) part.enabled = toggles[part.identifier];
+        this.inner.chatCompletionSettings.prompt_order = order;
     }
     // A saved prompt as the main page has it now: it may have been changed there since the frame opened.
     async presetText(name) {
@@ -564,29 +575,6 @@ export class QrSpace {
             await manager.selectPreset(value);
             if (!await Promise.race([told, wait(10_000)])) throw new Error('프롬프트를 바꾸지 못했습니다.');
         } finally { settings.bind_preset_to_connection = bound; }
-    }
-    modelSelect() {
-        const source = this.inner.chatCompletionSettings.chat_completion_source;
-        return this.window.document.getElementById(`model_${source === 'makersuite' ? 'google' : source}_select`);
-    }
-    // What the connection in use here offers: { source, now, list }, or null where models are not picked by name.
-    modelList() {
-        try {
-            const select = this.state === 'ready' && this.inner.mainApi === 'openai' ? this.modelSelect() : null;
-            if (!select) return null;
-            const list = [...new Map([...select.options].filter(option => option.value).map(option => [option.value, option.text || option.value]))].map(([id, name]) => ({ id, name }));
-            return list.length ? { source: this.inner.chatCompletionSettings.chat_completion_source, now: this.openai.getChatCompletionModel(), list } : null;
-        } catch { return null; }
-    }
-    setModel(model, source) {
-        // Picked while another service was connected: it means nothing to this one.
-        if (this.inner.mainApi !== 'openai' || this.inner.chatCompletionSettings.chat_completion_source !== source) return;
-        const W = this.window, select = this.modelSelect();
-        if (select) {
-            if (![...select.options].some(option => option.value === model)) select.append(new W.Option(model, model));
-            W.jQuery(select).val(model).trigger('change');
-        }
-        if (this.openai.getChatCompletionModel() !== model) throw new Error(`QR 공간에서 ${model} 모델을 쓸 수 없습니다.`);
     }
     // Models an extension added to the main page's lists, which the space may start without.
     models() {
