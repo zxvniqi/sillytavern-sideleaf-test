@@ -581,6 +581,8 @@ function open() {
         dialog.id = 'sideleaf-dialog';
         dialog.setAttribute('aria-label', '별지');
         dialog.addEventListener('cancel', onCancel);
+        // A tap beside the quick replies folds them.
+        dialog.addEventListener('pointerdown', event => { if (view === 'qr' && !event.target.closest?.('.cd-quick, .cd-sheet, .cd-shade')) openDock(false); }, true);
         // Browsers close a dialog themselves on a second Back or Esc.
         const own = dialog;
         own.addEventListener('close', () => { if (dialog !== own || own.open) return; if (busy || pending || editing) own.showModal(); else close(); });
@@ -632,6 +634,7 @@ function header(ctx, drawer, locked) {
     if (view === 'qr' && bot && space?.showing(bot) && !space.running && !space.waiting && space.count()) actions.append(iconButton('trash', 'QR 결과 비우기', async () => {
         if (await ctx.callGenericPopup('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.', ctx.POPUP_TYPE.CONFIRM)) space.clear();
     }));
+    if (view === 'qr' && bot) actions.append(...spaceTools(bot, locked));
     if (target) { const home = iconButton('home', '지금 채팅으로', () => choose(null)); home.disabled = locked; actions.append(home); }
     if (drawer && view === 'archive' && drawer.items.length) {
         const toggle = iconButton(editMode ? 'check' : 'edit', editMode ? '편집 끝내기' : '여러 개 골라 복원·삭제·폴더 이동·순서 변경', () => { editMode = !editMode; selected.clear(); render(); }, editMode ? '완료' : '편집');
@@ -1847,14 +1850,20 @@ async function countAll() {
 }
 // ---- A sheet over 별지: a bot's chats, or the QR notes ----
 // It stays while what is under it is drawn again (see show()).
+// With `near`, a small box by that button instead, over an undimmed page.
 let sheet = null; // { shade, box, back }
 function closeSheet() { sheet?.shade.remove(); sheet?.box.remove(); sheet = null; }
 // `back` is what Esc and a tap outside do; without one they close the sheet.
-function fillSheet(label, head, body, back = null) {
+function fillSheet(label, head, body, back = null, near = null) {
     if (!sheet) {
         sheet = { shade: el('div', 'cd-shade cd-sheet-shade'), box: el('section', 'cd-sheet') };
         sheet.box.tabIndex = -1; sheet.box.setAttribute('role', 'dialog');
         sheet.shade.addEventListener('click', () => (sheet?.back ?? closeSheet)());
+        if (near) {
+            const at = near.getBoundingClientRect(), all = dialog.getBoundingClientRect(), under = at.top - all.top < all.height / 2;
+            sheet.shade.classList.add('cd-box-shade'); sheet.box.classList.add('cd-box', under ? 'cd-box-under' : 'cd-box-over');
+            sheet.box.style.setProperty('--sl-box-at', `${Math.round(under ? at.bottom - all.top : all.bottom - at.top) + 8}px`);
+        }
         dialog.append(sheet.shade, sheet.box);
         sheet.box.focus({ preventScroll: true });
     }
@@ -1960,15 +1969,14 @@ function noteButton() {
 function listNotes() {
     const at = sheet?.box.querySelector('.cd-sheet-body')?.scrollTop ?? 0, avatar = shownBot()?.avatar ?? '', rows = notesFor(readNotes(), avatar).map(note => {
         const row = el('div', 'cd-note'), main = button('', () => editNote(note), 'cd-note-main'), head = el('span', 'cd-note-head'), toggle = el('button', 'cd-toggle');
-        head.append(el('strong', '', noteName(note))); if (note.bot) head.append(el('span', 'cd-folder-tag', '이 봇만'));
-        main.append(head, el('span', 'cd-note-text', note.text));
+        head.append(el('span', 'cd-note-name', noteName(note))); if (note.bot) head.append(el('span', 'cd-folder-tag', '이 봇만'));
+        main.append(head);
         toggle.type = 'button'; toggle.setAttribute('role', 'switch'); toggle.setAttribute('aria-label', noteName(note));
         const paint = on => { toggle.setAttribute('aria-checked', String(on)); row.classList.toggle('cd-note-off', !on); };
         toggle.addEventListener('click', () => { const on = toggle.getAttribute('aria-checked') !== 'true'; paint(on); writeNotes(readNotes().map(one => one.id === note.id ? { ...one, on } : one)); });
         paint(note.on); row.append(main, toggle); return row;
     });
-    const add = iconButton('plus', '지시 추가', () => editNote(null), '추가');
-    fillSheet('QR 지시', [el('strong', 'cd-sheet-title', 'QR 지시'), add, iconButton('close', '닫기', closeSheet)], rows.length ? rows : [el('p', 'cd-hint cd-sheet-empty', '아직 지시가 없습니다.')]);
+    fillSheet('QR 지시', [el('strong', 'cd-sheet-title', 'QR 지시'), iconButton('plus', '지시 추가', () => editNote(null))], rows.length ? rows : [el('p', 'cd-hint cd-sheet-empty', '아직 지시가 없습니다.')], null, dialog.querySelector('.cd-note-button'));
     sheet.box.querySelector('.cd-sheet-body').scrollTop = at;
 }
 function editNote(note) {
@@ -1996,11 +2004,55 @@ function editNote(note) {
     fillSheet(note ? '지시 수정' : '새 지시', [...head, save], [name, text, scope, selectControl('append', '넣을 위치', NOTE_PLACES, draft.at, value => { draft.at = value; })], () => { if (!changed()) listNotes(); });
 }
 
+// ---- Persona and connection of the QR space, in the header ----
+const PROFILE_KEY = 'sideleaf.qrProfile';
+const profiles = () => [...(context().extensionSettings?.connectionManager?.profiles ?? [])].filter(one => one?.id && one.name).sort((a, b) => a.name.localeCompare(b.name));
+const pickedProfile = () => { const id = context().accountStorage?.getItem(PROFILE_KEY) || ''; return profiles().some(one => one.id === id) ? id : ''; };
+const PERSONA_FROM = { chat: '이 채팅에 연결됨', bot: '이 봇에 연결됨', default: '기본 페르소나' };
+function personaImage(avatar) {
+    const image = el('img', 'cd-avatar'); image.alt = '';
+    image.src = context().getThumbnailUrl?.('persona', avatar) ?? `/thumbnail?type=persona&file=${encodeURIComponent(avatar)}`;
+    return image;
+}
+function spaceTools(bot, locked) {
+    const persona = space?.showing(bot) ? space.persona() : null, out = [];
+    if (persona) {
+        const node = button('', () => showPersona(persona, node), 'cd-icon-button cd-persona'); node.append(personaImage(persona.avatar));
+        node.title = `페르소나: ${persona.name}`; node.setAttribute('aria-label', node.title); out.push(node);
+    }
+    if (profiles().length && !context().extensionSettings.disabledExtensions?.includes('connection-manager')) {
+        const id = pickedProfile(), name = profiles().find(one => one.id === id)?.name;
+        const node = iconButton('plug', `QR 연결 프로필: ${name ?? '본 채팅과 같게'}`, () => listProfiles(node)); node.classList.add('cd-plug');
+        if (space?.fitting) node.replaceChildren(el('span', 'cd-spinner'));
+        node.classList.toggle('cd-on', Boolean(id)); node.disabled = locked || Boolean(space?.fitting || space?.running || space?.waiting); out.push(node);
+    }
+    return out;
+}
+function showPersona(persona, near) {
+    const card = el('div', 'cd-persona-card'), names = el('span', 'cd-brand-text');
+    names.append(el('strong', '', persona.name)); if (PERSONA_FROM[persona.how]) names.append(el('span', 'cd-subtitle', PERSONA_FROM[persona.how]));
+    card.append(personaImage(persona.avatar), names);
+    fillSheet('페르소나', [el('strong', 'cd-sheet-title', '페르소나')], [card], null, near);
+}
+function listProfiles(near) {
+    const now = pickedProfile(), rows = [{ id: '', name: '본 채팅과 같게' }, ...profiles()].map(({ id, name }) => {
+        const row = button(name, () => {
+            closeSheet();
+            if (id === now) return;
+            context().accountStorage?.setItem(PROFILE_KEY, id); render();
+            space?.use().catch(error => { console.error('[Sideleaf]', error); note(error.message, true); });
+        }, 'cd-profile');
+        row.setAttribute('aria-pressed', String(id === now)); if (id === now) row.append(icon('check'));
+        return row;
+    });
+    fillSheet('QR 연결 프로필', [el('strong', 'cd-sheet-title', 'QR 연결 프로필')], rows, null, near);
+}
+
 let space = null, shell = null, quickSet = null, quickFind = null, quickSets = null;
 import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
 function spaceFor() {
     if (space) return space;
-    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar) });
+    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), profile: pickedProfile, touched: () => openDock(false) });
     space.host = el('div', 'cd-space cd-parked');
     if (dialog) dialog.prepend(space.host);
     return space;
@@ -2072,6 +2124,13 @@ function sideways(line) {
 const FAVORITES = 'fav', RECENT = 'recent', quickKey = (set, qr) => `${set.name}\n${qr.id}`;
 const quickList = name => { try { const list = JSON.parse(context().accountStorage?.getItem(name) || '[]'); return Array.isArray(list) ? list.map(String) : []; } catch { return []; } };
 const quickAt = { key: '', line: 0, tabs: 0 };
+// The quick replies fold down to a thin handle. Open, they lie over the end of the results, so nothing under them moves.
+let dockOpen = true;
+function openDock(on) {
+    const dock = dialog?.querySelector('.cd-quick');
+    if (!dock || dockOpen === on) return;
+    dockOpen = on; dock.unfold();
+}
 // Favourites and the last ones used come first, then the sets of this bot, then those for every chat.
 function quickGroups(bot) {
     const sets = setsFor(bot), every = new Map(sets.flatMap(({ set, list }) => list.map(qr => [quickKey(set, qr), { set, qr }])));
@@ -2081,7 +2140,7 @@ function quickGroups(bot) {
         ...sets.map(({ set, list }) => ({ key: `set:${set.name}`, name: set.name, set: true, list: list.map(qr => ({ set, qr })) }))];
 }
 function quickDock(bot, groups) {
-    const dock = el('div', 'cd-quick'), lift = el('div', 'cd-lift'), bar = el('div', 'cd-folders'), line = sideways(el('div', 'cd-quick-line'));
+    const dock = el('div', 'cd-quick'), panel = el('div', 'cd-quick-panel'), fold = el('div', 'cd-quick-fold'), inner = el('div', 'cd-quick-inner'), handle = el('button', 'cd-handle'), lift = el('div', 'cd-lift'), bar = el('div', 'cd-folders'), line = sideways(el('div', 'cd-quick-line'));
     if (!groups.some(group => group.key === quickSet)) quickSet = (groups.find(group => group.list.length) ?? groups[0])?.key ?? null;
     const press = (set, qr) => {
         const key = quickKey(set, qr);
@@ -2143,8 +2202,25 @@ function quickDock(bot, groups) {
         lock();
     };
     // Once in the page: back to where the lines were.
-    dock.settle = () => { const { key, line: x, tabs: y } = quickAt, tabs = bar.querySelector('.cd-chips'); if (tabs) tabs.scrollLeft = y; if (key === quickSet && quickFind === null) line.scrollLeft = x; };
-    fill(); lift.append(noteButton()); dock.append(lift, bar, line);
+    dock.settle = () => { const { key, line: x, tabs: y } = quickAt, tabs = bar.querySelector('.cd-chips'); if (tabs) tabs.scrollLeft = y; if (key === quickSet && quickFind === null) line.scrollLeft = x; dock.unfold(); };
+    dock.unfold = () => {
+        panel.classList.toggle('cd-open', dockOpen); fold.inert = !dockOpen;
+        handle.title = dockOpen ? 'QR 접기' : 'QR 펼치기'; handle.setAttribute('aria-label', handle.title); handle.setAttribute('aria-expanded', String(dockOpen));
+        space?.pad(dockOpen ? inner.scrollHeight : 0);
+    };
+    // A tap on the handle, or a swipe up or down anywhere on the panel. A swipe is no tap on what it began on.
+    let from = null, swiped = false;
+    handle.type = 'button'; handle.addEventListener('click', () => openDock(!dockOpen));
+    panel.addEventListener('pointerdown', event => { swiped = false; from = event.target.closest('.cd-lift') ? null : event; });
+    panel.addEventListener('pointermove', event => {
+        if (!from || event.pointerId !== from.pointerId) return;
+        const x = event.clientX - from.clientX, y = event.clientY - from.clientY;
+        if (Math.abs(y) < 18 || Math.abs(y) < Math.abs(x) * 1.3) return;
+        from = null; swiped = true; openDock(y < 0);
+    });
+    for (const name of ['pointerup', 'pointercancel']) panel.addEventListener(name, () => { from = null; });
+    panel.addEventListener('click', event => { if (!swiped) return; swiped = false; event.preventDefault(); event.stopPropagation(); }, true);
+    fill(); lift.append(noteButton()); inner.append(bar, line); fold.append(inner); panel.append(lift, handle, fold); dock.append(panel);
     return dock;
 }
 

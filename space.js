@@ -31,7 +31,7 @@ body.sideleaf-fold #chat > .mes.sideleaf-old, body.sideleaf-fold #show_more_mess
 #sheld { position: fixed !important; inset: 0 auto auto 0 !important; width: 100vw !important; max-width: none !important; height: 100vh !important; min-height: 0 !important; max-height: none !important; margin: 0 !important; padding: 0 !important; transform: none !important; }
 #chat { flex: 1 1 auto !important; height: 100% !important; max-height: none !important; border-radius: 0 !important; margin: 0 !important; }
 /* Room for what floats over the end of the results. Named twice: themes set their own padding as important. */
-#chat#chat { padding-bottom: 66px !important; }
+#chat#chat { padding-bottom: calc(66px + var(--sideleaf-dock, 0px)) !important; }
 /* SillyTavern waits for its loading screen to fade, which it never does unseen. */
 #load-spinner { transition: none !important; }
 body:not(.sideleaf-space) dialog.popup[closing] { animation: none !important; }
@@ -55,8 +55,10 @@ export class QrSpace {
     // context(): the main page's SillyTavern context. changed(): something to show has changed.
     // star(target, message, kept, body): keep a result (gives its id) or drop the kept one (gives '').
     // notes(avatar): the texts to add to what a quick reply sends, { end, start, four }.
-    constructor({ context, changed, star, notes }) {
-        this.context = context; this.changed = changed; this.star = star; this.notes = notes;
+    // profile(): the id of the connection profile to use here, '' for the main page's connection. touched(): a tap in the frame.
+    constructor({ context, changed, star, notes, profile, touched }) {
+        this.context = context; this.changed = changed; this.star = star; this.notes = notes; this.profile = profile; this.touched = touched;
+        this.applied = ''; this.keys = {}; this.fitting = false; this.room = 0;
         this.host = null; this.frame = null; this.target = null; this.state = 'off'; this.error = '';
         this.running = null; this.waiting = null; this.tap = { from: 0, until: 0 }; this.reads = 0;
         this.old = new WeakSet(); this.tail = Promise.resolve(); this.opening = null;
@@ -170,8 +172,8 @@ export class QrSpace {
         doc.close();
         await this.started(epoch);
         const W = this.window;
-        [this.core, this.world, this.personas, this.qr, this.commands, this.openai] = await this.inside(Promise.all(
-            ['script.js', 'scripts/world-info.js', 'scripts/personas.js', 'scripts/extensions/quick-reply/src/QuickReplySet.js', 'scripts/slash-commands.js', 'scripts/openai.js']
+        [this.core, this.world, this.personas, this.qr, this.commands, this.openai, this.secrets] = await this.inside(Promise.all(
+            ['script.js', 'scripts/world-info.js', 'scripts/personas.js', 'scripts/extensions/quick-reply/src/QuickReplySet.js', 'scripts/slash-commands.js', 'scripts/openai.js', 'scripts/secrets.js']
                 .map(path => W.eval(`import(${JSON.stringify(at(path))})`))));
         this.dress(); this.watch();
     }
@@ -264,6 +266,7 @@ export class QrSpace {
     hear(doc) {
         let from = null;
         doc.addEventListener('click', event => { if (event.isTrusted) this.leave(20_000); }, true);
+        doc.addEventListener('pointerdown', () => this.touched?.(), { capture: true, passive: true });
         doc.addEventListener('touchstart', event => { from = event.isTrusted && event.touches.length === 1 ? event.touches[0] : null; }, { capture: true, passive: true });
         doc.addEventListener('touchend', event => {
             const to = event.changedTouches[0];
@@ -298,7 +301,10 @@ export class QrSpace {
                 }, 1_000);
             },
             inflight: step => { this.reads += step; },
-            saving: path => { if (path === '/api/chats/save') this.collect(); },
+            saving: (path, body) => {
+                if (path === '/api/chats/save') this.collect();
+                if (path === '/api/secrets/rotate') try { const { key, id } = JSON.parse(body); this.keys[key] = id; } catch { /* not ours */ }
+            },
         };
         guardWindow(W, rules);
         guardStorage(W, SHARED_STORAGE, this.layers);
@@ -384,7 +390,7 @@ export class QrSpace {
         if (this.mine.length && !this.inner.chat.some(message => message?.extra?.sideleafSpace)) await this.inside(opened);
         await this.adopt();
         this.set('ready'); this.mark();
-        this.settling = this.emitted.then(() => this.settle());
+        this.settling = this.emitted.then(() => this.adapt()).catch(error => console.warn('[Sideleaf] QR space', error)).then(() => this.settle());
     }
     // SillyTavern is up. Listeners made only now missed a chat that is already open.
     catchUp(bus, types) {
@@ -483,7 +489,80 @@ export class QrSpace {
 
     // ---- Following the main page ----
     // Only something the frame cannot take over while open asks for a new one.
-    stale() { return this.synced.api !== this.context().mainApi; }
+    stale() {
+        if (this.synced.api !== this.context().mainApi) return true;
+        // Back from a profile of another kind of API, or one that could not connect.
+        if (!this.alive || !this.applied || this.wantedProfile()) return false;
+        try { return this.inner.mainApi !== this.context().mainApi || this.inner.onlineStatus === 'no_connection' && this.context().onlineStatus !== 'no_connection'; } catch { return false; }
+    }
+    // The profile picked for the space, if the main page still has it.
+    wantedProfile() {
+        const id = this.profile();
+        return id && this.context().extensionSettings.connectionManager?.profiles?.find(profile => profile.id === id) || null;
+    }
+    // Puts the space on the profile picked for it, over the main page's settings. Returns whether anything changed.
+    async adapt() {
+        const profile = this.wantedProfile(), id = profile?.id ?? '';
+        if (id === this.applied) return false;
+        const epoch = this.epoch, from = Date.now(), W = this.window;
+        while (!this.prepared(this.inner) && Date.now() - from < 10_000) { await wait(100); if (this.epoch !== epoch) return false; }
+        if (this.applied) this.rebase();
+        this.applied = '';
+        if (!id) return true;
+        const select = W.document.getElementById('connection_profiles'), manager = this.inner.extensionSettings.connectionManager;
+        if (!select || !manager?.profiles) throw new Error('연결 프로필을 쓸 수 없습니다.');
+        const at = manager.profiles.findIndex(one => one.id === id);
+        if (at < 0) manager.profiles.push(copy(profile)); else manager.profiles[at] = copy(profile);
+        if (![...select.options].some(option => option.value === id)) select.append(new W.Option(profile.name, id));
+        this.fitting = true; this.changed();
+        try {
+            const { eventSource: bus, eventTypes: types } = this.inner;
+            const done = new Promise(resolve => bus.once(types.CONNECTION_PROFILE_LOADED, () => resolve(true)));
+            select.value = id; select.dispatchEvent(new W.Event('change'));
+            if (!await this.inside(Promise.race([done, wait(30_000)]))) throw new Error('연결 프로필을 바꾸지 못했습니다.');
+            for (const since = Date.now(); this.inner.onlineStatus === 'no_connection' && Date.now() - since < 8_000;) { await wait(100); if (this.epoch !== epoch) return false; }
+            this.applied = id;
+        } finally { this.fitting = false; this.changed(); }
+        return true;
+    }
+    // The main page's settings again, without what a profile changed.
+    rebase() {
+        Object.assign(this.synced, { oai: '', text: '', power: '' });
+        delete this.synced.ext.regex; delete this.synced.ext.connectionManager;
+        this.keys = {}; this.sync();
+    }
+    // Another profile was picked. During a run it waits for the next one.
+    use() {
+        if (!this.alive || this.state !== 'ready' || this.running || this.waiting) return Promise.resolve();
+        if (this.stale()) return this.open(this.target);
+        return this.queue(async () => {
+            await this.inside(this.settling);
+            if (this.state === 'ready' && await this.inside(this.adapt())) { this.settled = false; this.settling = this.settle(); }
+        });
+    }
+    // The server keeps one key in use for each service, and the main page's stays. A key chosen here goes with the request instead.
+    // Vertex AI signs in with the key in use whatever the request names, so there the main page's is used.
+    sign(data) {
+        const source = data?.chat_completion_source;
+        if (!data || data.secret_id || source === 'vertexai' || source && source !== this.inner.chatCompletionSettings.chat_completion_source) return;
+        const key = this.keys[this.secrets?.resolveSecretKey?.()];
+        if (key) data.secret_id = key;
+    }
+    // The persona in use here, and what chose it.
+    persona() {
+        if (this.state !== 'ready') return null;
+        try {
+            const inner = this.inner, avatar = this.personas.user_avatar, power = inner.powerUserSettings;
+            if (!avatar) return null;
+            const how = inner.chatMetadata?.persona === avatar ? 'chat' : power.persona_descriptions?.[avatar]?.connections?.some(one => one.id === this.target.avatar) ? 'bot' : power.default_persona === avatar ? 'default' : '';
+            return { avatar, name: power.personas?.[avatar] || inner.name1, how };
+        } catch { return null; }
+    }
+    // Room at the end of the results for what covers them.
+    pad(height = this.room) {
+        this.room = height;
+        try { this.window?.document?.documentElement?.style.setProperty('--sideleaf-dock', `${height}px`); } catch { /* not there yet */ }
+    }
     note() {
         const ctx = this.context();
         this.synced = { api: ctx.mainApi, oai: JSON.stringify(ctx.chatCompletionSettings), text: JSON.stringify(ctx.textCompletionSettings), power: JSON.stringify(ctx.powerUserSettings), ext: {}, world: null, avatar: this.mainPersonas?.user_avatar, books: new Set() };
@@ -499,17 +578,17 @@ export class QrSpace {
     // Returns whether the chat has to be opened again for them.
     sync() {
         const ctx = this.context(), inner = this.inner, was = this.synced;
-        let again = false;
+        let again = false, base = false;
         const oai = JSON.stringify(ctx.chatCompletionSettings);
-        if (oai !== was.oai) { follow(inner.chatCompletionSettings, JSON.parse(oai)); was.oai = oai; }
+        if (oai !== was.oai) { follow(inner.chatCompletionSettings, JSON.parse(oai)); was.oai = oai; base = true; }
         const text = JSON.stringify(ctx.textCompletionSettings);
-        if (text && text !== was.text) { follow(inner.textCompletionSettings, JSON.parse(text)); was.text = text; }
+        if (text && text !== was.text) { follow(inner.textCompletionSettings, JSON.parse(text)); was.text = text; base = true; }
         const power = JSON.stringify(ctx.powerUserSettings);
         if (power !== was.power) {
             const next = { ...JSON.parse(power), auto_load_chat: false }, own = inner.powerUserSettings;
             // A bot with a persona of its own keeps that persona's description here.
             if (this.mainPersonas?.user_avatar !== this.personas.user_avatar) for (const key of Object.keys(own)) if (key.startsWith('persona_description')) next[key] = own[key];
-            follow(own, next); was.power = power;
+            follow(own, next); was.power = power; base = true;
         }
         for (const [key, value] of Object.entries(ctx.extensionSettings)) {
             if (key === 'disabledExtensions' || key === 'quickReplyV2' || key === 'notifyUpdates') continue;
@@ -519,7 +598,8 @@ export class QrSpace {
             if (now === undefined) continue;
             const next = JSON.parse(now), old = inner.extensionSettings[key];
             if (next && typeof next === 'object' && old && typeof old === 'object') follow(old, next); else inner.extensionSettings[key] = next;
-            if (key !== 'variables') again = true;
+            if (key !== 'variables' && key !== 'connectionManager') again = true;
+            if (key === 'regex' || key === 'connectionManager') base = true;
         }
         const world = this.text(this.mainWorld?.getWorldInfoSettings());
         if (this.mainWorld && world !== was.world) {
@@ -531,6 +611,8 @@ export class QrSpace {
         const avatar = this.mainPersonas?.user_avatar;
         if (avatar && avatar !== this.personas.user_avatar && avatar !== was.avatar) { this.personas.setUserAvatar(avatar, { toastPersonaNameChange: false }); again = true; }
         was.avatar = avatar;
+        // The profile goes over what has changed once more.
+        if (base && this.applied) this.applied = '?';
         return again;
     }
     // The chat may have gone on (on the main page or another device) since it was opened here.
@@ -560,6 +642,7 @@ export class QrSpace {
                 if (!this.showing(target)) throw new Error('채팅이 바뀌었습니다. 다시 눌러주세요.');
                 if (!this.there()) await this.show(target).catch(error => { if (this.state !== 'error') this.fail(error); throw error; });
                 await this.inside(this.settling); await this.refresh(); await this.inside(this.settling);
+                if (await this.inside(this.adapt())) await this.inside(this.settling = this.settle());
                 const absent = this.follow(quick.set.constructor.list ?? [quick.set]);
                 const set = this.qr.QuickReplySet.list.find(entry => entry.name === quick.set.name);
                 const mine = set?.qrList.find(entry => entry.id === quick.qr.id) ?? set?.qrList.find(entry => entry.label === quick.qr.label);
@@ -620,7 +703,7 @@ export class QrSpace {
     // ---- What the frame shows ----
     dress() {
         const W = this.window, D = W.document;
-        D.body.classList.add('sideleaf-space');
+        D.body.classList.add('sideleaf-space'); this.pad();
         this.source = installQrSource(() => this.inner, { doc: D, active: () => Boolean(this.running) });
         const observer = new W.MutationObserver(() => this.mark());
         observer.observe(D.getElementById('chat'), { childList: true });
@@ -642,6 +725,8 @@ export class QrSpace {
         const { eventSource, eventTypes } = this.inner, later = () => { this.collect(); this.mark(); this.changed(); };
         // Also for a swipe, or whatever else in the frame asks the AI for an answer.
         eventSource.on(eventTypes.GENERATION_STARTED, () => this.addNotes());
+        for (const name of ['CHAT_COMPLETION_SETTINGS_READY', 'TEXT_COMPLETION_SETTINGS_READY']) if (eventTypes[name]) eventSource.on(eventTypes[name], data => this.sign(data));
+        if (eventTypes.PERSONA_CHANGED) eventSource.on(eventTypes.PERSONA_CHANGED, () => setTimeout(() => this.changed(), 0));
         // Read again by something in the frame: its messages are new objects.
         eventSource.on(eventTypes.CHAT_CHANGED, async () => { if (this.state === 'ready' && !this.reloading && this.there()) { await this.adopt(); later(); } });
         for (const name of ['MESSAGE_DELETED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED']) {
@@ -717,7 +802,7 @@ export class QrSpace {
         const frame = this.frame; this.frame = null; this.state = 'off';
         this.running = null; this.place = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
         this.release?.(); this.release = null;
-        this.up = false; this.heard = null; this.emitted = null;
+        this.up = false; this.heard = null; this.emitted = null; this.applied = ''; this.keys = {}; this.fitting = false;
         for (const url of this.texts.values()) URL.revokeObjectURL(url);
         this.texts.clear();
         frame?.remove();
