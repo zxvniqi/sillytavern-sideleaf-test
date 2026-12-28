@@ -2556,7 +2556,7 @@ async function archiveFromMessage(button) {
     await commit('archive', { swipes });
 }
 // Messages with other swipes: which of them to keep, as chat index → swipe numbers (true when there is
-// nothing to choose). null when called off. Every swipe is listed with its text; unticked ones are dropped.
+// nothing to choose). null when called off. Every swipe is listed with its text; unticked ones stay out of sight until a restore.
 async function askSwipes(indices) {
     const ctx = context(), chat = ctx.chat;
     // Nothing to ask when archiving is about to be refused anyway (every message chosen, or a reply still coming).

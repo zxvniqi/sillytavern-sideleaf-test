@@ -71,7 +71,7 @@ export class ArchiveFiles {
             const payload = packs.get(entry.payload.file)[entry.payload.slot];
             if (payload?.kind !== 'message' || !payload.message || typeof payload.message !== 'object') throw new Error('별지 원문을 찾지 못했습니다.');
             const {kind, ...body} = payload, item = {...entry.data, ...body};
-            if (current) this.payloadRefs.set(item.message, {ref:entry.payload, screenText:item.screenText, screenTextComplete:item.screenTextComplete});
+            if (current) this.payloadRefs.set(item.message, {ref:entry.payload, leftOut:item.leftOut, screenText:item.screenText, screenTextComplete:item.screenTextComplete});
             if (entry.edit) {
                 const edit = packs.get(entry.edit.file)[entry.edit.slot];
                 if (edit?.kind !== 'edit' || typeof edit.text !== 'string') throw new Error('별지 수정문을 찾지 못했습니다.');
@@ -86,12 +86,12 @@ export class ArchiveFiles {
     async save(drawer) {
         const values = [], remember = [];
         const entries = drawer.items.map(item => {
-            const {message, screenText, screenTextComplete, editedText, ...data} = item;
+            const {message, leftOut, screenText, screenTextComplete, editedText, ...data} = item;
             let payload = this.payloadRefs.get(message);
-            if (!payload || payload.screenText !== screenText || payload.screenTextComplete !== screenTextComplete) {
+            if (!payload || payload.screenText !== screenText || payload.screenTextComplete !== screenTextComplete || payload.leftOut !== leftOut) {
                 const ref = {file:'', slot:values.length};
-                values.push({kind:'message', message, ...(screenText === undefined ? {} : {screenText}), ...(screenTextComplete === undefined ? {} : {screenTextComplete})});
-                payload = {ref, screenText, screenTextComplete};
+                values.push({kind:'message', message, ...(leftOut === undefined ? {} : {leftOut}), ...(screenText === undefined ? {} : {screenText}), ...(screenTextComplete === undefined ? {} : {screenTextComplete})});
+                payload = {ref, leftOut, screenText, screenTextComplete};
                 remember.push(() => this.payloadRefs.set(message, payload));
             }
             const entry = {data, payload:payload.ref};

@@ -96,14 +96,57 @@ function showSwipe(message, text, info) {
     }
 }
 
+// Which swipes of a message a choice keeps (the one showing when it names none), and which one is showing.
+function chosenSwipes(message, keep) {
+    const all = Array.isArray(message.swipes) ? message.swipes : [];
+    const shown = Number.isInteger(message.swipe_id) && message.swipe_id >= 0 && message.swipe_id < all.length ? message.swipe_id : 0;
+    const kept = [...new Set(keep)].filter(i => Number.isInteger(i) && i >= 0 && i < all.length).sort((a, b) => a - b);
+    return { all, shown, kept: kept.length || !all.length ? kept : [shown] };
+}
+// What SillyTavern notes of a swipe, taken from the message showing it.
+function showingInfo(message, info) {
+    const own = { ...info, extra: structuredClone(message.extra ?? {}) };
+    for (const name of ['send_date', 'gen_started', 'gen_finished']) if (message[name] !== undefined) own[name] = message[name];
+    return own;
+}
+// The swipes a choice leaves out, each with its place (`at`) among all of them. An item carries them out
+// of sight as `leftOut`, and a restore puts them back.
+export function leftOutSwipes(message, keep) {
+    const { all, shown, kept } = chosenSwipes(message, keep);
+    if (all.length < 2) return [];
+    return all.flatMap((text, at) => {
+        if (kept.includes(at)) return [];
+        const info = at === shown ? showingInfo(message, message.swipe_info?.[at]) : message.swipe_info?.[at];
+        return [{ at, text, ...(info ? { info: structuredClone(info) } : {}) }];
+    });
+}
+// The message as it goes back into the chat: its kept swipes and the ones left out, in their old order.
+export function wholeMessage(item) {
+    const message = structuredClone(item.message);
+    const out = new Map((Array.isArray(item.leftOut) ? item.leftOut : []).filter(one => Number.isInteger(one?.at) && one.at >= 0 && typeof one.text === 'string').map(one => [one.at, one]));
+    if (!out.size) return message;
+    const many = Array.isArray(message.swipes) && message.swipes.length > 0;
+    const texts = many ? message.swipes : [message.mes], infos = message.swipe_info, shown = many ? savedSwipe(item) : 0;
+    const swipes = [], swipe_info = [];
+    let next = 0;
+    const put = (text, info) => { swipes.push(text); swipe_info.push(info ?? { extra: {} }); };
+    const putKept = () => {
+        if (next === shown) message.swipe_id = swipes.length;
+        put(texts[next], infos?.[next] ?? (next === shown ? showingInfo(message) : undefined)); next++;
+    };
+    for (const at of [...out.keys()].sort((a, b) => a - b)) {
+        while (swipes.length < at && next < texts.length) putKept();
+        put(out.get(at).text, structuredClone(out.get(at).info));
+    }
+    while (next < texts.length) putKept();
+    return Object.assign(message, { swipes, swipe_info });
+}
+
 // Only the chosen swipes of a message. When the one showing is not among them, the next kept one (or the
 // last) shows instead; a single kept swipe leaves a plain message.
 export function pickSwipes(message, keep) {
-    const all = Array.isArray(message.swipes) ? message.swipes : [];
-    const kept = [...new Set(keep)].filter(i => Number.isInteger(i) && i >= 0 && i < all.length).sort((a, b) => a - b);
+    const { all, shown, kept } = chosenSwipes(message, keep);
     if (all.length < 2 || kept.length === all.length) return message;
-    const shown = Number.isInteger(message.swipe_id) && message.swipe_id >= 0 && message.swipe_id < all.length ? message.swipe_id : 0;
-    if (!kept.length) kept.push(shown);
     const next = { ...message };
     if (!kept.includes(shown)) {
         const to = kept.find(i => i > shown) ?? kept.at(-1);
@@ -117,18 +160,21 @@ export function pickSwipes(message, keep) {
 }
 
 // `keepSwipes` false archives only the swipe that is showing; the others are dropped with the message.
-// An object of chat index → swipe numbers keeps just those of that message (all of the others').
+// An object of chat index → swipe numbers shows just those of that message (all of the others');
+// the rest stay with the item, out of sight, until it goes back into the chat.
 export function archivePlan(chat, drawer, indices, idFactory, now = Date.now(), keepSwipes = true) {
     const ids = [...new Set(indices)].sort((a, b) => a - b);
     if (!ids.length || ids.some(i => !Number.isInteger(i) || i < 0 || i >= chat.length)) throw new Error('메시지 선택을 다시 확인해주세요.');
     // Keep at least one message: ST regenerates the greeting when an empty chat loads.
     if (ids.length === chat.length) throw new Error('대화에는 메시지를 하나 이상 남겨주세요.');
     const picked = new Set(ids);
-    const added = ids.map(index => ({
+    const leftOut = index => Array.isArray(keepSwipes?.[index]) ? leftOutSwipes(chat[index], keepSwipes[index]) : [];
+    const added = ids.map(index => ({ index, out: leftOut(index) })).map(({ index, out }) => ({
         id: idFactory(), archivedAt: now, originalIndex: index,
         message: keepSwipes === true ? structuredClone(chat[index])
             : !keepSwipes ? withoutSwipes(structuredClone(chat[index]))
             : Array.isArray(keepSwipes[index]) ? pickSwipes(structuredClone(chat[index]), keepSwipes[index]) : structuredClone(chat[index]),
+        ...(out.length ? { leftOut: out } : {}),
         ...(chat[index]?.extra?.sideleafSource ? { title: sourceTitle(chat[index].extra.sideleafSource) } : {}),
     }));
     return {
@@ -185,9 +231,9 @@ export function restorePlan(chat, drawer, ids, idFactory, place = 'end') {
             .sort((a, b) => (b.item.archivedAt - a.item.archivedAt) || (a.item.originalIndex - b.item.originalIndex) || a.index - b.index);
         for (const { item } of order) {
             const at = Number.isInteger(item.originalIndex) && item.originalIndex >= 0 ? Math.min(item.originalIndex, next.length) : next.length;
-            next.splice(at, 0, structuredClone(item.message));
+            next.splice(at, 0, wholeMessage(item));
         }
-    } else next.push(...restored.map(item => structuredClone(item.message)));
+    } else next.push(...restored.map(wholeMessage));
     return {
         chat: next,
         drawer: { ...drawer, revision: idFactory(), items: drawer.items.filter(item => !picked.has(item.id)) },
@@ -338,6 +384,13 @@ export function deleteSwipePlan(chat, drawer, itemId, at, idFactory, now = Date.
     message.swipes.splice(at, 1);
     if (Array.isArray(message.swipe_info)) message.swipe_info.splice(at, 1);
     let next = { ...item, message, editedAt: now };
+    if (item.leftOut) {
+        // The ones out of sight close up behind the removed one, so they still know their places.
+        const places = new Set(item.leftOut.map(one => one.at));
+        let place = 0;
+        for (let left = at; places.has(place) || left > 0; place++) if (!places.has(place)) left--;
+        next.leftOut = item.leftOut.map(one => one.at > place ? { ...one, at: one.at - 1 } : one);
+    }
     if (item.swipeEdits) next.swipeEdits = item.swipeEdits.filter((_, i) => i !== at);
     if (at === shown) {
         const to = Math.min(at, message.swipes.length - 1);
