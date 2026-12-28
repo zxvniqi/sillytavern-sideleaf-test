@@ -192,23 +192,58 @@ async function keepResult(bot, message, had, body) {
         return made;
     } catch (error) { note(error.message, true); throw error; }
 }
-async function commitKept(kind, edit) {
+// What is kept elsewhere: QR results in the bot's own file, and the archives of chats that are not open.
+const elsewhere = key => String(key).includes('\u0000');
+const openElsewhere = (bot, chat) => { const own = currentBot(); return own?.avatar === bot?.avatar && own?.chat === chat; };
+async function readChat(ctx, bot, name) {
+    const response = await fetch('/api/chats/get', { method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-store', signal: AbortSignal.timeout(30000), body: JSON.stringify({ ch_name: bot.name, avatar_url: bot.avatar, file_name: name }) });
+    const chat = response.ok ? await response.json() : null;
+    if (!Array.isArray(chat) || !chat[0]?.chat_metadata?.[KEY]) throw new Error('채팅 파일을 읽지 못했습니다. 아무것도 바꾸지 않았습니다.');
+    return chat;
+}
+// The archive of a chat that is not open. Only the link to it, in the first line of the chat file, changes;
+// the messages are written back as they were read.
+async function changeOther(bot, name, kind, edit) {
+    const ctx = context();
+    if (openElsewhere(bot, name)) throw new Error('지금 열려 있는 채팅입니다. 홈 버튼으로 돌아가 고쳐주세요.');
+    const store = new ArchiveFiles({ headers: () => ctx.getRequestHeaders(), uuid: id });
+    const chat = await readChat(ctx, bot, name), before = JSON.stringify(chat);
+    const { drawer } = makePlan(kind, [], await store.load(chat[0].chat_metadata), edit), pointer = await store.save(drawer);
+    if (JSON.stringify(await readChat(ctx, bot, name)) !== before || openElsewhere(bot, name)) throw new Error('저장 중 채팅이 바뀌었습니다. 채팅을 덮어쓰지 않았습니다. 다시 시도해주세요.');
+    chat[0].chat_metadata[KEY] = pointer;
+    const response = await fetch('/api/chats/save', { method: 'POST', headers: ctx.getRequestHeaders(), signal: AbortSignal.timeout(30000), body: JSON.stringify({ ch_name: bot.name, avatar_url: bot.avatar, file_name: name, chat }) });
+    if (!response.ok) throw new Error('채팅을 저장하지 못했습니다.');
+    if ((await readChat(ctx, bot, name))[0].chat_metadata[KEY].revision !== drawer.revision) throw new Error('서버에서 저장 완료를 확인하지 못했습니다.');
+    return drawer.items.map(item => ({ ...item, key: `${name}\u0000${item.id}`, index: item.originalIndex, otherChat: name }));
+}
+async function commitElsewhere(kind, edit) {
     if (busy || pending) return;
-    const bot = shownBot(), strip = key => String(key).slice(KEPT.length), many = edit.ids?.map(strip);
-    busy = true; lockForm(true);
+    const bot = shownBot(), groups = new Map(), split = key => { const at = key.indexOf('\u0000'); return [key.slice(0, at + 1), key.slice(at + 1)]; };
+    for (const key of edit.ids ?? [edit.id]) { const [where, item] = split(key); groups.set(where, [...(groups.get(where) ?? []), item]); }
+    busy = true; lockForm(true); note('저장 중…');
     try {
-        const items = await keptResults.change(bot.avatar, before => makePlan(kind, [], { items: before }, kind === 'delete' ? { ids: many } : { ...edit, id: strip(edit.id) }).drawer.items);
-        if (kept?.avatar === bot.avatar) kept.items = items;
+        for (const [where, ids] of groups) {
+            const change = kind === 'delete' ? { ids } : { ...edit, id: ids[0] };
+            let items;
+            if (where === KEPT) {
+                items = await keptResults.change(bot.avatar, before => makePlan(kind, [], { items: before }, change).drawer.items);
+                if (kept?.avatar === bot.avatar) kept.items = items;
+                if (kind === 'delete') space?.released(ids);
+            } else {
+                const name = where.slice(0, -1); items = await changeOther(bot, name, kind, change);
+                if (others?.key === othersKey() && others.status === 'ready') others.items = [...others.items.filter(item => item.otherChat !== name), ...items];
+            }
+            if (kind === 'swipe') searchTurned.delete(edit.id), swipeChoice.set(edit.id, Math.min(edit.swipe, swipeCount(items.find(item => item.id === ids[0])) - 1));
+            for (const one of ids) selected.delete(where + one);
+        }
         readerRevision = null; // the reader reads its items again
-        if (kind === 'delete') space?.released(many);
-        if (kind === 'swipe') searchTurned.delete(edit.id), swipeChoice.set(edit.id, Math.min(edit.swipe, swipeCount(items.find(item => item.id === strip(edit.id))) - 1));
         busy = false; editing = null; rememberCount();
-        const back = readerReturn && keptItems().find(item => item.key === readerReturn);
+        const back = readerReturn && [...keptItems(), ...(others?.items ?? [])].find(item => item.key === readerReturn);
         readerReturn = null;
         if (back) showReader(back); else render();
         note(SAVED_NOTES[kind]);
     } catch (error) {
-        busy = false; lockForm(false); if (!editing && !reader) render(); note(error.message, true); console.error('[Sideleaf]', error);
+        readerRevision = null; busy = false; lockForm(false); if (!editing && !reader) render(); note(error.message, true); console.error('[Sideleaf]', error);
     }
 }
 // How many each bot keeps, as last seen; shown in the list of bots.
@@ -275,7 +310,7 @@ async function loadOtherChats(ctx) {
 // The list as the archive tab shows it: this chat's items, and in the character view the other chats' too.
 function scopedItems() {
     const mine = shownItems(), extra = keptItems();
-    if (editMode) return mine;
+    if (editMode && !target) return mine;
     // This chat's own items and QR results; folders hold only the former.
     const own = [...mine, ...(folderView === 'all' ? extra.filter(item => !otherChat(item)) : [])];
     if (chatView === 'this' && !target) return byTime(own, mine);
@@ -415,7 +450,7 @@ function makePlan(kind, chat, drawer, edit) {
 
 async function commit(kind, edit = null) {
     if (busy || pending) return;
-    if (String(edit?.id ?? edit?.ids?.[0] ?? '').startsWith(KEPT)) return commitKept(kind, edit);
+    if (elsewhere(edit?.id ?? edit?.ids?.[0] ?? '')) return commitElsewhere(kind, edit);
     if (target) return;
     try {
         const ctx = assertReady();
@@ -590,9 +625,11 @@ function open() {
     for (const [name, value] of Object.entries(appearance)) dialog.style.setProperty(name, value);
     applyChatStyles(styles);
     if (!made) document.body.append(dialog);
+    // An answer is waiting: straight to it.
+    if (arrived) { const own = currentBot(); target = targetKey(arrived) === targetKey(own) ? null : arrived; view = 'qr'; }
     render(); dialog.showModal();
     // Whoever left off in the QR tab finds the space ready, or on its way.
-    if (context().accountStorage?.getItem('sideleaf.qr') === '1') { if (currentBot()) spaceFor().open(currentBot()); else spaceFor().warm(); }
+    if (context().accountStorage?.getItem('sideleaf.qr') === '1' && view !== 'qr') { if (currentBot()) spaceFor().open(currentBot()); else spaceFor().warm(); }
     watchTheme();
 }
 
@@ -633,12 +670,12 @@ function header(ctx, drawer, locked) {
     const actions = el('div', 'cd-actions');
     if (view === 'qr' && bot) actions.append(...spaceTools(bot, locked));
     if (target) { const home = iconButton('home', '지금 채팅으로', () => choose(null)); home.disabled = locked; actions.append(home); }
-    if (drawer && view === 'archive' && drawer.items.length) {
-        const toggle = iconButton(editMode ? 'check' : 'edit', editMode ? '편집 끝내기' : '여러 개 골라 복원·삭제·폴더 이동·순서 변경', () => { editMode = !editMode; selected.clear(); render(); }, editMode ? '완료' : '편집');
+    if (drawer && view === 'archive' && (drawer.items.length || target && scopedItems().length)) {
+        const toggle = iconButton(editMode ? 'check' : 'edit', editMode ? '편집 끝내기' : target ? '여러 개 골라 삭제·내보내기' : '여러 개 골라 복원·삭제·폴더 이동·순서 변경', () => { editMode = !editMode; selected.clear(); render(); }, editMode ? '완료' : '편집');
         toggle.classList.toggle('cd-primary', editMode); toggle.disabled = locked; toggle.setAttribute('aria-pressed', String(editMode));
         actions.append(toggle);
     }
-    if (drawer && !target) {
+    if (drawer) {
         const gear = iconButton('settings', '설정 · 백업', settingsScreen); gear.disabled = locked;
         actions.append(gear);
     }
@@ -671,7 +708,7 @@ function render() {
         return;
     }
     if (view === 'qr') { renderSpace(ctx); return; }
-    if (view === 'archive' && !drawer.items.length) editMode = false;
+    if (view === 'archive' && !(target ? scopedItems() : drawer.items).length) editMode = false;
     const selecting = view === 'select' || editMode;
 
     const controls = el('div', 'cd-controls');
@@ -741,7 +778,7 @@ function render() {
     let none = null;
     if (selecting) {
         const bulk = el('div', 'cd-bulkbar');
-        const all = iconButton('all', '검색 결과의 모든 페이지를 선택', () => { filtered.forEach(item => { if (!otherChat(item) && !item.kept) selected.add(item.key); }); render(); }, query ? `찾은 ${filtered.length}개 모두 선택` : '모두 선택');
+        const all = iconButton('all', '검색 결과의 모든 페이지를 선택', () => { filtered.forEach(item => { if (target ? !fixedItem(item) : !otherChat(item) && !item.kept) selected.add(item.key); }); render(); }, query ? `찾은 ${filtered.length}개 모두 선택` : '모두 선택');
         all.disabled = locked || !filtered.length;
         none = iconButton('clear', '선택 해제', () => { selected.clear(); render(); }, '선택 해제');
         bulk.append(all, none);
@@ -806,7 +843,7 @@ function render() {
         side.append(count);
         let remove = null, toEnd = null, move = null;
         if (view === 'archive') {
-            move = selectControl('folder', '고른 항목을 폴더로 옮기기', [['', '폴더로 옮기기…'], ...folderChoices(drawer), [NEW_FOLDER, '+ 새 폴더 만들기']], '', value => {
+            if (!target) move = selectControl('folder', '고른 항목을 폴더로 옮기기', [['', '폴더로 옮기기…'], ...folderChoices(drawer), [NEW_FOLDER, '+ 새 폴더 만들기']], '', value => {
                 if (value === NEW_FOLDER) folderEditor(null, [...selected]);
                 else commit('folder', {type:'move', ids:[...selected], folder:value === NO_FOLDER ? '' : value});
             }, 'cd-move', true);
@@ -814,17 +851,18 @@ function render() {
             remove.addEventListener('click', () => removeItems([...selected]));
             remove.classList.add('cd-danger');
             const exportPick = selectControl('download', '고른 항목 내보내기', [['', '내보내기…'], ['json', '.json'], ['txt', '.txt']], '', value => {
-                const picked = archiveItems().filter(item => selected.has(item.key));
+                const picked = (target ? scopedItems() : archiveItems()).filter(item => selected.has(item.key));
                 if (value) exportItems(picked, value);
                 exportPick.querySelector('select').value = '';
             }, 'cd-export', true);
-            side.append(el('span', 'cd-spacer'), exportPick, move, remove);
-            toEnd = iconButton('append', '선택한 메시지를 현재 대화 맨 끝에 붙이기', () => commit('restore', {place:'end'}), '채팅 끝에');
-            main.append(toEnd);
+            side.append(el('span', 'cd-spacer'), exportPick, ...(move ? [move] : []), remove);
+            if (!target) toEnd = iconButton('append', '선택한 메시지를 현재 대화 맨 끝에 붙이기', () => commit('restore', {place:'end'}), '채팅 끝에');
+            if (toEnd) main.append(toEnd);
         }
-        main.append(action);
+        // Back into a chat only from the chat itself.
+        if (view !== 'archive' || !target) main.append(action);
         footer.classList.add(view === 'archive' ? 'cd-footer-edit' : 'cd-footer-select');
-        footer.append(side, main);
+        footer.append(side, ...(main.childNodes.length ? [main] : []));
         selectionUi = { count, action, toEnd, remove, move, none, generating, exportPick: view === 'archive' ? footer.querySelector('.cd-export') : null };
         parts.push(footer);
     }
@@ -1178,8 +1216,8 @@ function itemTools(item, versions, current, refresh, reading = false) {
     if (go) go.disabled = locked;
     if (!reading) tools.append(iconButton('book', '넓은 화면으로 읽기', () => showReader(item), '크게 읽기'));
     const copy = iconButton('copy', '지금 보이는 본문 복사', () => copyText(current.text));
-    // Another chat's item is read here; changing it happens in its own chat.
-    if (go && !item.kept) { tools.append(copy, go); return tools; }
+    // The open chat's own archive, seen from another chat of the same bot, is changed over there.
+    if (go && !item.kept && openElsewhere(shownBot(), item.otherChat)) { tools.append(copy, go); return tools; }
     // One editor for title and body (the title field sits above the body).
     const body = iconButton('pencil', `제목·${current.label} 고치기`, () => editItem(item, current));
     const remove = iconButton('trash', '별지에서 삭제', () => removeItem(item));
@@ -1188,7 +1226,7 @@ function itemTools(item, versions, current, refresh, reading = false) {
     tools.append(copy, body);
     if (go) tools.append(go);
     const drawer = currentDrawer();
-    if (drawer.folders?.length && !item.kept) {
+    if (drawer.folders?.length && !item.kept && !go) {
         const folder = selectControl('folder', '폴더 옮기기', folderChoices(drawer), folderOf(drawer, item) || NO_FOLDER, value => {
             if (reader) readerReturn = item.key;
             commit('folder', {type:'move', ids:[item.key], folder:value === NO_FOLDER ? '' : value});
@@ -1326,6 +1364,8 @@ async function removeItems(ids) {
     commit('delete', {ids});
 }
 
+// The open chat's own item among those of another chat.
+const fixedItem = item => Boolean(item.otherChat && !item.kept && openElsewhere(shownBot(), item.otherChat));
 function row(item) {
     const archive = view === 'archive';
     const selecting = !archive || editMode;
@@ -1343,7 +1383,7 @@ function row(item) {
 
     const head = el(selecting ? 'label' : 'div', 'cd-card-head');
     if (selecting) {
-        const check = el('input', 'cd-check'); check.type = 'checkbox'; check.checked = selected.has(item.key); check.disabled = locked;
+        const check = el('input', 'cd-check'); check.type = 'checkbox'; check.checked = selected.has(item.key); check.disabled = locked || archive && fixedItem(item);
         check.setAttribute('aria-label', `메시지 ${numberLabel(item)} 선택`);
         check.addEventListener('change', () => { if (check.checked) selected.add(item.key); else selected.delete(item.key); updateSelection(); });
         head.append(check);
@@ -1380,7 +1420,7 @@ function row(item) {
         const side = el('div', 'cd-card-side');
         const expand = iconButton(open ? 'up' : 'down', open ? '접기' : '본문 펼치기', toggle); expand.classList.add('cd-expand');
         expand.setAttribute('aria-expanded', String(open)); side.append(expand);
-        if (archive) {
+        if (archive && !target) {
             card.dataset.key = item.key;
             const grip = iconButton('grip', '끌어서 순서 변경 · 누르면 위치 지정', () => { if (!grip.dataset.dragged) moveEditor(item); delete grip.dataset.dragged; }); grip.classList.add('cd-grip');
             grip.disabled = locked; grip.draggable = !locked;
@@ -1497,7 +1537,7 @@ function editItem(item, version) {
     const body = el('textarea', 'cd-editor'); body.value = version.raw;
     const bodyLabel = el('label', 'cd-field cd-field-grow'); bodyLabel.append(el('span', 'cd-field-label', `${version.label.replace(/\(수정\)$/, '')} 고치기`), body);
     const hint = version.key === 'original'
-        ? item.kept ? '원문을 바로 고칩니다.' : '원문을 바로 고칩니다. 대화로 복원하면 고친 내용이 돌아갑니다.'
+        ? item.kept || otherChat(item) ? '원문을 바로 고칩니다.' : '원문을 바로 고칩니다. 대화로 복원하면 고친 내용이 돌아갑니다.'
         : '지금 보고 있는 본문을 바로 고칩니다.';
     const cancel = () => { editing = null; readerReturn = null; if (wasReader) showReader(item); else render(); };
     const save = () => {
@@ -1965,7 +2005,7 @@ function noteButton() {
 }
 function listNotes() {
     const at = sheet?.box.querySelector('.cd-sheet-body')?.scrollTop ?? 0, avatar = shownBot()?.avatar ?? '', rows = notesFor(readNotes(), avatar).map(note => {
-        const row = el('div', 'cd-note'), main = button('', () => editNote(note), 'cd-note-main'), head = el('span', 'cd-note-head'), toggle = el('button', 'cd-toggle');
+        const row = el('div', 'cd-note'), main = button('', () => editNote(note), 'cd-note-main'), head = el('span', 'cd-note-head'), toggle = el('button', 'cd-switch');
         head.append(el('span', 'cd-note-name', noteName(note))); if (note.bot) head.append(el('span', 'cd-folder-tag', '이 봇만'));
         main.append(head);
         toggle.type = 'button'; toggle.setAttribute('role', 'switch'); toggle.setAttribute('aria-label', noteName(note));
@@ -2061,6 +2101,8 @@ function listProfiles(near) {
     fillSheet('QR 연결 프로필', [el('strong', 'cd-sheet-title', 'QR 연결 프로필')], rows, null, near);
 }
 
+// The bot whose QR answered while 별지 was closed, until its results are seen.
+let arrived = null;
 let space = null, shell = null, quickSet = null, quickFind = null, quickSets = null;
 import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
 function spaceFor() {
@@ -2121,6 +2163,7 @@ function renderSpace(ctx) {
         else box.append(el('span', 'cd-spinner'), el('p', '', mine.running ? `${mine.target?.name ?? ''} QR이 끝나면 엽니다` : 'QR 공간 여는 중'));
         parts.push(box);
     }
+    if (ready && arrived) { arrived = null; updateWandIcon(); }
     // A popup in the space lies over everything here: the dock makes way for it.
     dialog.classList.toggle('cd-asking', ready && mine.asking);
     // The dock stays in place while its quick replies are the same: a line being swiped goes on moving, and
@@ -2160,8 +2203,9 @@ function quickDock(bot, groups) {
     const press = (set, qr) => {
         const key = quickKey(set, qr);
         context().accountStorage?.setItem('sideleaf.qrRecent', JSON.stringify([key, ...quickList('sideleaf.qrRecent').filter(one => one !== key)].slice(0, 12)));
-        spaceFor().run(shownBot(), { set, qr, label: qr.label || qr.title || 'QR' })
-            .then(() => { if (!dialog) globalThis.toastr?.success(qr.label || 'QR', '별지'); }, error => { console.error('[Sideleaf]', error); note(error.message, true); });
+        const bot = shownBot(), had = space?.showing(bot) ? space.count() : 0;
+        spaceFor().run(bot, { set, qr, label: qr.label || qr.title || 'QR' })
+            .then(() => { if (dialog) return; if (space.showing(bot) && space.count() > had) { arrived = bot; updateWandIcon(); } globalThis.toastr?.success(qr.label || 'QR', '별지'); }, error => { console.error('[Sideleaf]', error); note(error.message, true); });
     };
     const favorite = (set, qr) => {
         const key = quickKey(set, qr), list = quickList('sideleaf.qrFavorites'), had = list.includes(key);
@@ -2457,6 +2501,7 @@ function updateWandIcon() {
     const entry = document.getElementById('sideleaf-wand'), glyph = entry?.querySelector('.extensionsMenuExtensionButton');
     if (!glyph) return;
     const ctx = context(), count = storedCount(ctx) + otherCount(ctx);
+    entry.classList.toggle('sideleaf-new', Boolean(arrived)); document.getElementById('extensionsMenuButton')?.classList.toggle('sideleaf-new', Boolean(arrived));
     // SillyTavern bundles only the solid icon font, so the empty star is the solid one drawn as an outline.
     glyph.classList.toggle('sideleaf-empty-star', count === 0);
     entry.title = count ? '별지 보관함 열기' : '별지 보관함 열기 (아직 보관한 메시지 없음)';
@@ -2468,7 +2513,7 @@ function applySettings() {
 // Archive-only files: a .json that 별지 can import again, or a plain .txt for reading elsewhere.
 function exportItems(items, kind) {
     if (!items.length) { note('내보낼 항목을 골라주세요.', true); return; }
-    const ctx = context(), base = backupName(ctx, 'sideleaf').replace(/\.jsonl$/, '');
+    const ctx = context(), base = backupName(target ? { chatId: target.name } : ctx, 'sideleaf').replace(/\.jsonl$/, '');
     let blob, name;
     if (kind === 'txt') {
         const text = items.map(item => {
@@ -2531,6 +2576,7 @@ function settingsScreen() {
     const body = el('div', 'cd-form cd-settings');
     const section = (title, ...nodes) => { const box = el('section', 'cd-setting'); box.append(el('h3', '', title), ...nodes); return box; };
     const toggle = el('label', 'cd-toggle');
+    const listed = () => target ? [...(others?.status === 'ready' && others.key === othersKey() ? others.items : []), ...keptItems()] : archiveItems();
     const check = el('input'); check.type = 'checkbox'; check.checked = settings().messageButton;
     check.addEventListener('change', () => { settings().messageButton = check.checked; ctx.saveSettingsDebounced?.(); applySettings(); });
     toggle.append(check, el('span', '', '메시지 메뉴에 ★ 버튼 표시'));
@@ -2545,16 +2591,18 @@ function settingsScreen() {
     };
     body.append(section('보관함 보기',
         scopeChoice('chat', '채팅별', '지금 채팅에 보관한 메시지만 보여 줍니다.'),
-        scopeChoice('character', '캐릭터별', '이 캐릭터의 모든 채팅에 보관한 메시지를 함께 보여 줍니다. 다른 채팅의 메시지는 읽기·복사만 되고, 고치거나 되돌리려면 그 채팅을 엽니다.'),
+        scopeChoice('character', '캐릭터별', '이 캐릭터의 모든 채팅에 보관한 메시지를 함께 보여 줍니다. 다른 채팅의 메시지를 대화로 되돌리려면 그 채팅을 엽니다.'),
         ...(ctx.groupId != null ? [el('p', 'cd-hint', '그룹 채팅에서는 언제나 채팅별로 보여 줍니다.')] : [])));
     const split = ctx.chatMetadata?.[KEY]?.version === 2;
     const backup = iconButton('download', '활성 채팅과 별지 전체를 JSONL 한 파일로 내려받기', exportArchive, '통합 백업 받기');
-    const exportAll = iconButton('archive', '이 채팅의 별지 전체를 백업 파일(.json)로 내려받습니다. 불러오기로 다시 넣을 수 있습니다.', () => exportItems(archiveItems(), 'json'), '.json');
-    const exportText = iconButton('doc', '이 채팅의 별지 전체를 읽기용 텍스트 파일(.txt)로 내려받습니다.', () => exportItems(archiveItems(), 'txt'), '.txt');
+    const exportAll = iconButton('archive', `${target ? '이 봇' : '이 채팅'}의 별지 전체를 백업 파일(.json)로 내려받습니다. 불러오기로 다시 넣을 수 있습니다.`, () => exportItems(listed(), 'json'), '.json');
+    const exportText = iconButton('doc', `${target ? '이 봇' : '이 채팅'}의 별지 전체를 읽기용 텍스트 파일(.txt)로 내려받습니다.`, () => exportItems(listed(), 'txt'), '.txt');
     const importButton = iconButton('upload', '별지 백업 파일(.json)을 이 채팅의 별지에 더합니다.', importArchive, '불러오기');
-    exportAll.disabled = exportText.disabled = !currentDrawer().items.length;
-    const fileRow = el('div', 'cd-setting-row'); fileRow.append(exportAll, exportText, importButton);
-    body.append(section('별지 백업', fileRow, el('p', 'cd-hint', '일부만 내보내려면 편집에서 항목을 고른 뒤 내보내기를 누릅니다. 불러온 항목은 이 채팅의 별지에 더해집니다.')));
+    exportAll.disabled = exportText.disabled = !listed().length;
+    const fileRow = el('div', 'cd-setting-row'); fileRow.append(exportAll, exportText, ...(target ? [] : [importButton]));
+    body.append(section(target ? `별지 백업 · ${target.name}` : '별지 백업', fileRow, el('p', 'cd-hint', `일부만 내보내려면 편집에서 항목을 고른 뒤 내보내기를 누릅니다.${target ? '' : ' 불러온 항목은 이 채팅의 별지에 더해집니다.'}`)));
+    // The rest is about the open chat's own file.
+    if (target) { show(bar, body, statusLine()); return; }
     const nodes = [el('p', 'cd-hint', split
         ? '이 채팅의 별지는 채팅 파일과 따로 저장되어 있어, 일반 채팅 내보내기에는 빠집니다. 다른 서버로 옮기거나 백업할 때는 통합 백업을 쓰세요.'
         : '이 채팅의 별지는 아직 채팅 파일 안에 있습니다. 분리 저장으로 바꾸면 평소 채팅 로딩이 가벼워지고, 보관·수정할 때도 자동으로 바뀝니다.'), backup];

@@ -10,6 +10,11 @@
     -webkit-mask: var(--sideleaf-empty-star) center / contain no-repeat; mask: var(--sideleaf-empty-star) center / contain no-repeat;
 }
 #sideleaf-wand { --sideleaf-empty-star: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%27-8%20-8%20592%20528%27%3E%3Cpath%20d%3D%27M287.9%200c9.2%200%2017.6%205.2%2021.6%2013.5l68.6%20141.3%20153.2%2022.6c9%201.3%2016.5%207.6%2019.3%2016.3s.5%2018.1-5.9%2024.5L433.6%20328.4l26.2%20155.6c1.5%209-2.2%2018.1-9.6%2023.5s-17.3%206-25.3%201.7l-137-73.2L151%20509.1c-8.1%204.3-17.9%203.7-25.3-1.7s-11.2-14.5-9.7-23.5l26.2-155.6L31.1%20218.2c-6.5-6.4-8.7-15.9-5.9-24.5s10.3-14.9%2019.3-16.3l153.2-22.6L266.3%2013.5C270.4%205.2%20278.7%200%20287.9%200zm0%2079L235.4%20187.2c-3.5%207.1-10.2%2012.1-18.1%2013.3L99%20217.9%20184.9%20303c5.5%205.5%208.1%2013.3%206.8%2021L171.4%20443.7l105.2-56.2c7.1-3.8%2015.6-3.8%2022.6%200l105.2%2056.2L384.2%20324.1c-1.3-7.7%201.2-15.5%206.8-21l85.9-85.1L358.6%20200.5c-7.8-1.2-14.6-6.1-18.1-13.3L287.9%2079z%27%20stroke%3D%27black%27%20stroke-width%3D%2716%27%20stroke-linejoin%3D%27round%27%2F%3E%3C%2Fsvg%3E"); }
+/* A QR answered while 별지 was closed: a dot on the wand and on the star in its menu. */
+#extensionsMenuButton.sideleaf-new, #sideleaf-wand.sideleaf-new .extensionsMenuExtensionButton { position: relative; }
+#extensionsMenuButton.sideleaf-new::after, #sideleaf-wand.sideleaf-new .extensionsMenuExtensionButton::after {
+    content: ""; position: absolute; top: 0; right: 0; width: 8px; height: 8px; border-radius: 50%; background: #e5484d; pointer-events: none;
+}
 body.sideleaf-no-message-button .sideleaf-archive-button { display: none !important; }
 
 /* Dialog shell: colours come from the live chat, surfaces are tints of its text colour. */
@@ -392,7 +397,8 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 
 /* Bot at the top: tap to read another bot's archive or to open its chat in the QR space */
 #sideleaf-dialog .cd-header .cd-brand { flex: 1; }
-#sideleaf-dialog .cd-bot-pick { flex: 0 1 auto; min-width: 0; min-height: 46px; justify-content: flex-start; gap: 10px; padding: 5px 10px 5px 6px; text-align: start; }
+#sideleaf-dialog .cd-bot-pick { flex: 0 1 340px; min-width: 0; min-height: 46px; justify-content: flex-start; gap: 10px; padding: 5px 10px 5px 6px; text-align: start; }
+#sideleaf-dialog .cd-bot-pick > .cd-brand-text { flex: 1; }
 #sideleaf-dialog .cd-bot-pick > .cd-icon:last-child { width: 14px; height: 14px; flex-basis: 14px; color: var(--sl-muted); }
 #sideleaf-dialog .cd-bot-pick strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.08em; font-weight: 700; }
 #sideleaf-dialog .cd-bot-pick .cd-subtitle { font-size: .88em; }
@@ -453,10 +459,10 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-note-head .cd-folder-tag { flex-shrink: 0; margin: 0; padding: 0 6px; font-size: .74em; }
 #sideleaf-dialog .cd-note-name { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
 #sideleaf-dialog .cd-note-off .cd-note-main { opacity: .55; }
-#sideleaf-dialog .cd-toggle { appearance: none; position: relative; width: 46px; height: 28px; min-height: 28px; flex: 0 0 46px; margin: 0; padding: 0; border: 0; border-radius: 99px; background: color-mix(in srgb, var(--sl-fg) 22%, transparent); box-shadow: none; cursor: pointer; transition: background-color .15s; }
-#sideleaf-dialog .cd-toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--sl-base, #1f2027); transition: transform .15s; }
-#sideleaf-dialog .cd-toggle[aria-checked="true"] { background: var(--sl-ink); }
-#sideleaf-dialog .cd-toggle[aria-checked="true"]::after { transform: translateX(18px); }
+#sideleaf-dialog .cd-switch { appearance: none; position: relative; width: 46px; height: 28px; min-height: 28px; flex: 0 0 46px; margin: 0; padding: 0; border: 0; border-radius: 99px; background: color-mix(in srgb, var(--sl-fg) 22%, transparent); box-shadow: none; cursor: pointer; transition: background-color .15s; }
+#sideleaf-dialog .cd-switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--sl-base, #1f2027); transition: transform .15s; }
+#sideleaf-dialog .cd-switch[aria-checked="true"] { background: var(--sl-ink); }
+#sideleaf-dialog .cd-switch[aria-checked="true"]::after { transform: translateX(18px); }
 #sideleaf-dialog .cd-note-area { min-height: 132px; line-height: 1.6; resize: vertical; }
 #sideleaf-dialog .cd-sheet-body > .cd-select { align-self: flex-start; }
 
