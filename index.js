@@ -631,9 +631,6 @@ function header(ctx, drawer, locked) {
     pick.title = [bot?.name, bot?.chat].filter(Boolean).join('\n') || '봇 고르기'; pick.setAttribute('aria-label', `봇 고르기: ${bot?.name ?? ''} ${chatName}`.trim());
     pick.append(bot ? avatarOf(bot) : icon('star'), names, icon('down')); pick.disabled = locked; brand.append(pick);
     const actions = el('div', 'cd-actions');
-    if (view === 'qr' && bot && space?.showing(bot) && !space.running && !space.waiting && space.count()) actions.append(iconButton('trash', 'QR 결과 비우기', async () => {
-        if (await ctx.callGenericPopup('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.', ctx.POPUP_TYPE.CONFIRM)) space.clear();
-    }));
     if (view === 'qr' && bot) actions.append(...spaceTools(bot, locked));
     if (target) { const home = iconButton('home', '지금 채팅으로', () => choose(null)); home.disabled = locked; actions.append(home); }
     if (drawer && view === 'archive' && drawer.items.length) {
@@ -2182,7 +2179,11 @@ function quickDock(bot, groups) {
             chip.setAttribute('aria-pressed', String(group.key === quickSet)); tabs.append(chip);
         }
         tabs.addEventListener('scroll', () => { if (tabs.isConnected) quickAt.tabs = tabs.scrollLeft; });
-        bar.append(tabs, iconButton('search', 'QR 검색', () => { quickFind = ''; render(); dialog.querySelector('.cd-quick .cd-search')?.focus(); }));
+        const empty = iconButton('trash', 'QR 결과 비우기', async () => {
+            const ctx = context();
+            if (await ctx.callGenericPopup('QR 결과를 모두 비울까요? 별지에 보관한 것은 남습니다.', ctx.POPUP_TYPE.CONFIRM)) space.clear();
+        });
+        empty.classList.add('cd-empty-space'); bar.append(tabs, empty, iconButton('search', 'QR 검색', () => { quickFind = ''; render(); dialog.querySelector('.cd-quick .cd-search')?.focus(); }));
     } else {
         const field = el('label', 'cd-search-field'), input = el('input', 'cd-search'); input.type = 'search'; input.placeholder = 'QR 검색'; input.value = quickFind; input.setAttribute('aria-label', 'QR 검색');
         input.addEventListener('input', () => { quickFind = input.value; fill(); line.scrollLeft = 0; });
@@ -2200,6 +2201,7 @@ function quickDock(bot, groups) {
             }
         }
         lock();
+        const empty = bar.querySelector('.cd-empty-space'), at = shownBot(); if (empty) empty.hidden = !(at && space?.showing(at) && !space.running && !space.waiting && space.count());
     };
     // Once in the page: back to where the lines were.
     dock.settle = () => { const { key, line: x, tabs: y } = quickAt, tabs = bar.querySelector('.cd-chips'); if (tabs) tabs.scrollLeft = y; if (key === quickSet && quickFind === null) line.scrollLeft = x; dock.unfold(); };
