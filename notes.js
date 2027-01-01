@@ -19,6 +19,12 @@ export function notePrompts(notes, avatar) {
     return Object.fromEntries(places.map(at => [at, on.filter(note => note.at === at).map(note => note.text.trim()).join('\n\n')]));
 }
 
+// Kept results as one text for the AI, oldest first: [{ title, text }].
+export function keptPrompt(items) {
+    const pieces = items.filter(({ text }) => text.trim()).map(({ title, text }) => `<piece${title ? ` title="${title.replace(/["<>\s]+/g, ' ').trim()}"` : ''}>\n${text.trim()}\n</piece>`);
+    return pieces.length ? `[Side pieces written earlier for this chat, oldest first. What is written next can build on them.]\n${pieces.join('\n')}` : '';
+}
+
 // The last message of a chat as a few plain words, to tell chats apart: without the AI's thinking, folded
 // parts, code, and blocks in tags of the card's own (a status window), unless nothing else is there.
 // show(text): the text as display regexes leave it.

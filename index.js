@@ -1,11 +1,11 @@
-import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, deleteSwipePlan,orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan, swipeCount, savedSwipe, sourceTitle } from './model.js';
+import { KEY, PAGE_SIZE, PICK_PAGE_SIZE, readDrawer, itemTitle, archivePlan, restorePlan, chatIdentity, preview, readingVersions, editPlan, deletePlan, deleteSwipePlan,orderedItems, reorderPlan, folderPlan, folderOf, exportArchiveData, importPlan, swipeCount, savedSwipe, sourceTitle, plainCopy } from './model.js';
 import { icon } from './icons.js';
 import { installQrSource } from './qr-source.js';
 import { readableText, fullDetailsText } from './reading-text.js';
 import { ArchiveFiles, portableChat } from './archive-files.js';
 import { KeptResults } from './kept.js';
 import { QrSpace, targetKey } from './space.js';
-import { NOTE_PLACES, chatText, chatTime, noteName, notePrompts, notesFor, parseNotes } from './notes.js';
+import { NOTE_PLACES, keptPrompt, chatText, chatTime, noteName, notePrompts, notesFor, parseNotes } from './notes.js';
 
 const context = () => SillyTavern.getContext();
 // Older SillyTavern builds may not export isGenerating; a failed static import would stop the whole
@@ -497,7 +497,7 @@ async function commit(kind, edit = null) {
         }
         pending = { ctx, kind, revision: plan.drawer.revision, identity: openedChat,
             recovery: [{ user_name: ctx.name1, character_name: ctx.name2,
-                chat_metadata: structuredClone({ ...ctx.chatMetadata, [KEY]: plan.drawer }) }, ...structuredClone(plan.chat)] };
+                chat_metadata: plainCopy({ ...ctx.chatMetadata, [KEY]: plan.drawer }) }, ...plainCopy(plan.chat)] };
         ctx.chatMetadata[KEY] = pointer;
         loaded = {key:storageKey(ctx),drawer:plan.drawer};
         // Stay where the removed swipe was: its neighbour moves into that place.
@@ -2065,11 +2065,11 @@ const NOTES_KEY = 'sideleaf.qrNotes';
 const readNotes = () => parseNotes(prefs.get(NOTES_KEY));
 function writeNotes(notes) {
     prefs.write(NOTES_KEY, notes);
-    dialog?.querySelector('.cd-note-button:not(.cd-prompt-button)')?.replaceWith(noteButton());
+    dialog?.querySelector('.cd-puzzle-button')?.replaceWith(noteButton());
 }
 function noteButton() {
     const count = notesFor(readNotes(), shownBot()?.avatar).filter(note => note.on).length;
-    const node = button('', listNotes, 'cd-note-button'); node.append(icon('puzzle')); node.title = 'QR 지시'; node.setAttribute('aria-label', `QR 지시 ${count}개 켜짐`);
+    const node = button('', listNotes, 'cd-note-button cd-puzzle-button'); node.append(icon('puzzle')); node.title = 'QR 지시'; node.setAttribute('aria-label', `QR 지시 ${count}개 켜짐`);
     if (count) node.append(el('span', 'cd-count', String(count)));
     return node;
 }
@@ -2083,7 +2083,7 @@ function listNotes() {
         toggle.addEventListener('click', () => { const on = toggle.getAttribute('aria-checked') !== 'true'; paint(on); writeNotes(readNotes().map(one => one.id === note.id ? { ...one, on } : one)); });
         paint(note.on); row.append(main, toggle); return row;
     });
-    fillSheet('QR 지시', [el('strong', 'cd-sheet-title', 'QR 지시'), iconButton('plus', '지시 추가', () => editNote(null))], rows.length ? rows : [el('p', 'cd-hint cd-sheet-empty', '아직 지시가 없습니다.')], null, dialog.querySelector('.cd-note-button:not(.cd-prompt-button)'));
+    fillSheet('QR 지시', [el('strong', 'cd-sheet-title', 'QR 지시'), iconButton('plus', '지시 추가', () => editNote(null))], rows.length ? rows : [el('p', 'cd-hint cd-sheet-empty', '아직 지시가 없습니다.')], null, dialog.querySelector('.cd-puzzle-button'));
     sheet.box.querySelector('.cd-sheet-body').scrollTop = at;
 }
 function editNote(note) {
@@ -2108,6 +2108,66 @@ function editNote(note) {
     // A tap outside must not throw away what was typed.
     const changed = () => name.value.trim() !== draft.name || text.value.trim() !== draft.text;
     fillSheet(note ? '지시 수정' : '새 지시', [...head, save], [name, text, scope, selectControl('append', '넣을 위치', NOTE_PLACES, draft.at, value => { draft.at = value; })], () => { if (!changed()) listNotes(); });
+}
+
+// ---- Kept results the AI reads in the QR space ----
+// Picked for each chat (`reads`): ALL_KEPT for every one, those kept later too, or the ids of some.
+const ALL_KEPT = '*';
+const keptFiles = new ArchiveFiles({ headers: () => context().getRequestHeaders(), uuid: id });
+let keptArchive = { file: null, items: [] };
+// Everything a quick reply made that is kept from this chat, oldest first: what was starred in the QR space,
+// and the quick reply messages archived from the chat itself.
+async function keptQr(bot) {
+    const starred = kept?.avatar === bot.avatar && kept.status === 'ready' ? kept.items : await keptResults.load(bot.avatar);
+    const metadata = openElsewhere(bot, bot.chat) ? context().chatMetadata : space?.showing(bot) ? space.inner.chatMetadata : null, pointer = metadata?.[KEY];
+    if (pointer?.version !== 2) keptArchive = { file: null, items: readDrawer(metadata).items };
+    else if (keptArchive.file !== pointer.file) keptArchive = { file: pointer.file, items: (await keptFiles.load(metadata)).items };
+    const items = [...starred.filter(item => item.chat === bot.chat), ...keptArchive.items.filter(item => item.message.extra?.sideleafSource)];
+    return items.sort((a, b) => a.archivedAt - b.archivedAt || (a.originalIndex ?? 0) - (b.originalIndex ?? 0));
+}
+const readsKept = (reads, item) => reads === ALL_KEPT || Array.isArray(reads) && reads.includes(item.id);
+// What the AI gets of them. `regexed` runs the prompt regexes; `there` are the ones it reads anyway, being still in the space.
+async function keptText(bot, there, regexed) {
+    const { reads } = choiceOf(bot);
+    if (!reads) return '';
+    try {
+        return keptPrompt((await keptQr(bot)).filter(item => readsKept(reads, item) && !there.has(item.id)).map(item => ({ title: item.title, text: regexed(String(item.message.mes ?? ''), Boolean(item.message.is_user)) })));
+    } catch (error) {
+        console.error('[Sideleaf]', error); globalThis.toastr?.warning('보관한 QR을 읽지 못해 빼고 보냈습니다.', '별지'); return '';
+    }
+}
+function readButton() {
+    const node = button('', () => listKept(node), 'cd-note-button cd-read-button'), bot = shownBot();
+    node.append(icon('book')); node.title = 'AI가 읽을 보관 QR'; node.setAttribute('aria-label', node.title);
+    node.classList.toggle('cd-on', Boolean(choiceOf(bot).reads)); node.disabled = isLocked() || !(bot && space?.showing(bot));
+    return node;
+}
+async function listKept(near) {
+    const bot = shownBot();
+    let items;
+    try { items = await keptQr(bot); } catch (error) { console.error('[Sideleaf]', error); note(error.message, true); return; }
+    if (!dialog?.isConnected || targetKey(shownBot()) !== targetKey(bot)) return;
+    const box = el('div', 'cd-persona-list'), rows = [];
+    const change = reads => {
+        choosePart(bot, { reads }); for (const row of rows) row.paint();
+        dialog?.querySelector('.cd-read-button')?.replaceWith(readButton());
+    };
+    const line = (name, under, on, press) => {
+        const row = button('', press, 'cd-profile cd-part'), names = el('span', 'cd-brand-text');
+        names.append(el('span', '', name)); if (under) names.append(el('span', 'cd-subtitle', under));
+        row.setAttribute('role', 'switch'); row.append(names, el('span', 'cd-switch'));
+        row.paint = () => row.setAttribute('aria-checked', String(on())); row.paint(); rows.push(row); return row;
+    };
+    const reads = () => choiceOf(bot).reads, every = () => items.every(item => readsKept(reads(), item));
+    if (items.length) box.append(line('모두', '', every, () => change(every() ? '' : ALL_KEPT)), ...[...items].reverse().map(item => {
+        const text = preview({ mes: item.message.extra?.display_text || item.message.mes }, 60);
+        return line(item.title || text, item.title ? text : '', () => readsKept(reads(), item), () => {
+            const was = readsKept(reads(), item), next = items.filter(one => one === item ? !was : readsKept(reads(), one)).map(one => one.id);
+            change(!next.length ? '' : next.length === items.length ? ALL_KEPT : next);
+        });
+    })); else box.append(el('p', 'cd-hint cd-sheet-empty', '이 채팅에 보관한 QR이 없습니다.'));
+    fillSheet('AI가 읽을 보관 QR', [el('strong', 'cd-sheet-title', 'AI가 읽을 보관 QR')], [box], null, dialog.querySelector('.cd-read-button') ?? near);
+    sheet.box.classList.add('cd-parts');
 }
 
 // ---- Persona and connection of the QR space, in the header ----
@@ -2274,7 +2334,7 @@ let space = null, shell = null, quickSet = null, quickFind = null, quickSets = n
 if (!extensionOff('quick-reply')) import('../../quick-reply/src/QuickReplySet.js').then(module => { quickSets = module.QuickReplySet; }, () => {});
 function spaceFor() {
     if (space) return space;
-    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), choice: bot => ({ ...choiceOf(bot), toggles: bot ? togglesOf(bot) : {} }), touched: () => openDock(false) });
+    space = new QrSpace({ context, changed: spaceChanged, star: keepResult, notes: avatar => notePrompts(readNotes(), avatar), keeps: keptText, choice: bot => ({ ...choiceOf(bot), toggles: bot ? togglesOf(bot) : {} }), touched: () => openDock(false) });
     space.host = el('div', 'cd-space cd-parked');
     if (dialog) dialog.prepend(space.host);
     return space;
@@ -2429,7 +2489,7 @@ function quickDock(bot, groups) {
             }
         }
         lock();
-        lift.querySelector('.cd-prompt-button')?.replaceWith(promptButton());
+        lift.querySelector('.cd-prompt-button')?.replaceWith(promptButton()); lift.querySelector('.cd-read-button')?.replaceWith(readButton());
         const empty = bar.querySelector('.cd-empty-space'), at = shownBot(); if (empty) empty.hidden = !(at && space?.showing(at) && !space.running && !space.waiting && space.count());
     };
     // Once in the page: back to where the lines were.
@@ -2451,7 +2511,7 @@ function quickDock(bot, groups) {
     });
     for (const name of ['pointerup', 'pointercancel']) panel.addEventListener(name, () => { from = null; });
     panel.addEventListener('click', event => { if (!swiped) return; swiped = false; event.preventDefault(); event.stopPropagation(); }, true);
-    fill(); lift.append(promptButton(), noteButton()); inner.append(bar, line); fold.append(inner); panel.append(lift, handle, fold); dock.append(panel);
+    fill(); lift.append(readButton(), promptButton(), noteButton()); inner.append(bar, line); fold.append(inner); panel.append(lift, handle, fold); dock.append(panel);
     return dock;
 }
 

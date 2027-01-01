@@ -62,9 +62,10 @@ export class QrSpace {
     // context(): the main page's SillyTavern context. changed(): something to show has changed.
     // star(target, message, kept, body): keep a result (gives its id) or drop the kept one (gives '').
     // notes(avatar): the texts to add to what a quick reply sends, { end, start, four }.
+    // keeps(target, there, regexed): the kept results the AI is to read, as one text; `there`: ids of those still in the space.
     // choice(target): what was picked for a chat, { profile, preset, toggles, persona }; what is missing is as on the main page. touched(): a tap in the frame.
-    constructor({ context, changed, star, notes, choice, touched }) {
-        this.context = context; this.changed = changed; this.star = star; this.notes = notes; this.choice = choice; this.touched = touched;
+    constructor({ context, changed, star, notes, keeps, choice, touched }) {
+        this.context = context; this.changed = changed; this.star = star; this.notes = notes; this.keeps = keeps; this.choice = choice; this.touched = touched;
         this.applied = ''; this.keys = {}; this.fitting = false; this.room = 0;
         // asking: a popup is open in the frame.
         this.asking = false;
@@ -774,6 +775,22 @@ export class QrSpace {
             if (text || inner.extensionPrompts?.[key]) inner.setExtensionPrompt(key, text ? inner.substituteParams(text) : '', place, depth, false, 0);
         }
     }
+    // Kept results go in right behind the chat: before what was just sent, and last when a quick reply only
+    // asks for a text (that question comes behind all of this).
+    async addKept(type, asks) {
+        const key = 'sideleaf_kept', epoch = this.epoch, target = this.target;
+        if (!this.alive || !target) return;
+        let text = '';
+        if (this.choice(target).reads) {
+            const there = new Set(this.inner.chat.map(message => message.extra?.sideleafKept).filter(Boolean));
+            this.regex ??= await this.window.eval('path => import(path)')(at('scripts/extensions/regex/engine.js')).catch(() => ({}));
+            const regexed = (raw, user) => { try { return this.regex.getRegexedString?.(raw, user ? 1 : 2, { isPrompt: true, depth: 1 }) ?? raw; } catch { return raw; } };
+            text = await this.keeps(target, there, regexed);
+        }
+        if (this.epoch !== epoch || !this.alive) return;
+        const { inner } = this, chat = inner.chat, last = chat.at(['swipe', 'regenerate'].includes(type) && !chat.at(-1)?.is_user ? -2 : -1);
+        if (text || inner.extensionPrompts?.[key]) inner.setExtensionPrompt(key, text, 1, !asks && last?.is_user ? 1 : 0, false, 0);
+    }
     // Quick replies edited on the main page since the frame opened: the same texts run here, also in those a
     // quick reply calls. Returns which are missing here.
     follow(sets) {
@@ -839,7 +856,10 @@ export class QrSpace {
         let queued = false;
         const { eventSource, eventTypes } = this.inner, later = () => { queued = false; this.collect(); this.mark(); this.changed(); };
         // Also for a swipe, or whatever else in the frame asks the AI for an answer.
-        eventSource.on(eventTypes.GENERATION_STARTED, () => this.addNotes());
+        let asks = false;
+        eventSource.on(eventTypes.GENERATION_STARTED, async (type, how, dry) => { this.addNotes(); if (dry) return; asks = type === 'quiet' || Boolean(how?.quiet_prompt); await this.addKept(type, asks); });
+        // What is sent joins the chat only after the start was told.
+        eventSource.on(eventTypes.MESSAGE_SENT, () => this.addKept('', asks));
         for (const name of ['CHAT_COMPLETION_SETTINGS_READY', 'TEXT_COMPLETION_SETTINGS_READY']) if (eventTypes[name]) eventSource.on(eventTypes[name], data => this.sign(data));
         if (eventTypes.PERSONA_CHANGED) eventSource.on(eventTypes.PERSONA_CHANGED, () => setTimeout(() => this.changed(), 0));
         // Read again by something in the frame: its messages are new objects.
@@ -917,7 +937,7 @@ export class QrSpace {
         const frame = this.frame; this.frame = null; this.state = 'off';
         this.running = null; this.place = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
         this.release?.(); this.release = null;
-        this.up = false; this.heard = null; this.emitted = null; this.applied = ''; this.keys = {}; this.fitting = false; this.asking = false;
+        this.up = false; this.heard = null; this.emitted = null; this.regex = null; this.applied = ''; this.keys = {}; this.fitting = false; this.asking = false;
         for (const url of this.texts.values()) URL.revokeObjectURL(url);
         this.texts.clear();
         frame?.remove();

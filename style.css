@@ -447,6 +447,7 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-box .cd-sheet-head:has(> .cd-search-field) { padding: 8px 8px 4px; }
 #sideleaf-dialog .cd-box .cd-sheet-head > .cd-search-field { flex: 1; }
 #sideleaf-dialog .cd-parts .cd-sheet-head { gap: 4px; padding: 6px 8px 4px; }
+#sideleaf-dialog .cd-parts .cd-sheet-title { padding-left: 10px; }
 #sideleaf-dialog .cd-prompt-name { flex: 1 1 0; min-width: 0; min-height: 34px; font-size: .88em; padding: 0 8px; justify-content: flex-start; gap: 6px; font-weight: 700; }
 #sideleaf-dialog .cd-prompt-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sideleaf-dialog .cd-prompt-name > .cd-icon { flex-shrink: 0; width: 18px; height: 18px; color: var(--sl-muted); }
@@ -520,10 +521,10 @@ body.sideleaf-no-message-button .sideleaf-archive-button { display: none !import
 #sideleaf-dialog .cd-lift > * { pointer-events: auto; background: color-mix(in srgb, var(--sl-base, #1f2027) 90%, var(--sl-fg)); border: 1px solid var(--sl-line); border-radius: 22px; box-shadow: 0 3px 12px #0002; }
 #sideleaf-dialog.cd-asking .cd-quick { height: 0; visibility: hidden; }
 #sideleaf-dialog .cd-note-button { position: relative; flex-shrink: 0; width: 44px; height: 44px; min-height: 44px; margin-left: auto; padding: 0; }
-#sideleaf-dialog .cd-prompt-button + .cd-note-button { margin-left: 0; }
+#sideleaf-dialog .cd-note-button + .cd-note-button { margin-left: 0; }
 /* They float over the results: a theme that takes the frames off its buttons would lose them there. */
 #sideleaf-dialog#sideleaf-dialog .cd-note-button { border: 1px solid var(--sl-line) !important; }
-#sideleaf-dialog .cd-prompt-button.cd-on { color: var(--sl-base, #1f2027); background: var(--sl-ink); }
+#sideleaf-dialog .cd-note-button.cd-on { color: var(--sl-base, #1f2027); background: var(--sl-ink); }
 #sideleaf-dialog .cd-prompt-button .cd-spinner { width: 16px; height: 16px; border-width: 2px; }
 #sideleaf-dialog .cd-note-button .cd-count { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; color: var(--sl-base, #1f2027); background: var(--sl-ink); }
 #sideleaf-dialog .cd-note-button:hover:not(:disabled) { background: color-mix(in srgb, var(--sl-base, #1f2027) 84%, var(--sl-fg)); }

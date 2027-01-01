@@ -5,7 +5,10 @@ export const PAGE_SIZE = 10;
 export const PICK_PAGE_SIZE = 30;
 // Fields the screen adds to an item while showing it; they are never stored or exported.
 const VIEW_FIELDS = ['key', 'index', 'otherChat', 'kept', 'chat'];
-const stored = item => { const copy = structuredClone(item); for (const name of VIEW_FIELDS) delete copy[name]; return copy; };
+// A copy as it would be saved. Extensions leave live objects with functions in a chat (SillyTavern's quick
+// replies do, in the chat's own settings), which structuredClone refuses to copy.
+export const plainCopy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+const stored = item => { const copy = plainCopy(item); for (const name of VIEW_FIELDS) delete copy[name]; return copy; };
 
 export function readDrawer(metadata) {
     const data = metadata?.[KEY];
@@ -89,7 +92,7 @@ function withoutSwipes(message) {
 function showSwipe(message, text, info) {
     const { display_text: _, ...extra } = message.extra ?? {};
     message.mes = text;
-    message.extra = info?.extra ? structuredClone(info.extra) : extra;
+    message.extra = info?.extra ? plainCopy(info.extra) : extra;
     if (info?.send_date) message.send_date = info.send_date;
     for (const name of ['gen_started', 'gen_finished']) {
         if (info?.[name]) message[name] = info[name]; else delete message[name];
@@ -105,7 +108,7 @@ function chosenSwipes(message, keep) {
 }
 // What SillyTavern notes of a swipe, taken from the message showing it.
 function showingInfo(message, info) {
-    const own = { ...info, extra: structuredClone(message.extra ?? {}) };
+    const own = { ...info, extra: plainCopy(message.extra ?? {}) };
     for (const name of ['send_date', 'gen_started', 'gen_finished']) if (message[name] !== undefined) own[name] = message[name];
     return own;
 }
@@ -117,12 +120,12 @@ export function leftOutSwipes(message, keep) {
     return all.flatMap((text, at) => {
         if (kept.includes(at)) return [];
         const info = at === shown ? showingInfo(message, message.swipe_info?.[at]) : message.swipe_info?.[at];
-        return [{ at, text, ...(info ? { info: structuredClone(info) } : {}) }];
+        return [{ at, text, ...(info ? { info: plainCopy(info) } : {}) }];
     });
 }
 // The message as it goes back into the chat: its kept swipes and the ones left out, in their old order.
 export function wholeMessage(item) {
-    const message = structuredClone(item.message);
+    const message = plainCopy(item.message);
     const out = new Map((Array.isArray(item.leftOut) ? item.leftOut : []).filter(one => Number.isInteger(one?.at) && one.at >= 0 && typeof one.text === 'string').map(one => [one.at, one]));
     if (!out.size) return message;
     const many = Array.isArray(message.swipes) && message.swipes.length > 0;
@@ -136,7 +139,7 @@ export function wholeMessage(item) {
     };
     for (const at of [...out.keys()].sort((a, b) => a - b)) {
         while (swipes.length < at && next < texts.length) putKept();
-        put(out.get(at).text, structuredClone(out.get(at).info));
+        put(out.get(at).text, plainCopy(out.get(at).info));
     }
     while (next < texts.length) putKept();
     return Object.assign(message, { swipes, swipe_info });
@@ -171,9 +174,9 @@ export function archivePlan(chat, drawer, indices, idFactory, now = Date.now(), 
     const leftOut = index => Array.isArray(keepSwipes?.[index]) ? leftOutSwipes(chat[index], keepSwipes[index]) : [];
     const added = ids.map(index => ({ index, out: leftOut(index) })).map(({ index, out }) => ({
         id: idFactory(), archivedAt: now, originalIndex: index,
-        message: keepSwipes === true ? structuredClone(chat[index])
-            : !keepSwipes ? withoutSwipes(structuredClone(chat[index]))
-            : Array.isArray(keepSwipes[index]) ? pickSwipes(structuredClone(chat[index]), keepSwipes[index]) : structuredClone(chat[index]),
+        message: keepSwipes === true ? plainCopy(chat[index])
+            : !keepSwipes ? withoutSwipes(plainCopy(chat[index]))
+            : Array.isArray(keepSwipes[index]) ? pickSwipes(plainCopy(chat[index]), keepSwipes[index]) : plainCopy(chat[index]),
         ...(out.length ? { leftOut: out } : {}),
         ...(chat[index]?.extra?.sideleafSource ? { title: sourceTitle(chat[index].extra.sideleafSource) } : {}),
     }));
@@ -308,7 +311,7 @@ export function editPlan(chat, drawer, itemId, title, change, idFactory, now = D
         const text = String(change.text);
         if (Number.isInteger(change.swipe) && change.swipe !== savedSwipe(item)) {
             // Another kept swipe: its own text or translation changes, the showing message stays as it is.
-            const message = structuredClone(item.message), at = change.swipe;
+            const message = plainCopy(item.message), at = change.swipe;
             if (typeof message.swipes?.[at] !== 'string') throw new Error('수정할 본문을 다시 골라주세요.');
             if (change.key === 'original') message.swipes[at] = text;
             else if (change.key === 'translation') {
@@ -322,7 +325,7 @@ export function editPlan(chat, drawer, itemId, title, change, idFactory, now = D
         }
         if (change.key === 'original' || change.key === 'translation') {
             // A new message object, so the archive stores a new payload and earlier saves stay intact.
-            const message = structuredClone(item.message);
+            const message = plainCopy(item.message);
             if (change.key === 'original') {
                 message.mes = text;
                 // Keep the selected swipe in step with the message text, as SillyTavern does.
@@ -380,7 +383,7 @@ export function importPlan(chat, drawer, data, idFactory) {
 export function deleteSwipePlan(chat, drawer, itemId, at, idFactory, now = Date.now()) {
     const item = drawer.items.find(entry => entry.id === itemId);
     if (!item || swipeCount(item) < 2 || !Number.isInteger(at) || typeof item.message.swipes[at] !== 'string') throw new Error('보관 항목이 바뀌었습니다. 다시 선택해주세요.');
-    const message = structuredClone(item.message), shown = savedSwipe(item);
+    const message = plainCopy(item.message), shown = savedSwipe(item);
     message.swipes.splice(at, 1);
     if (Array.isArray(message.swipe_info)) message.swipe_info.splice(at, 1);
     let next = { ...item, message, editedAt: now };
