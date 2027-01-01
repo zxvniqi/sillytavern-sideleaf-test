@@ -6,8 +6,9 @@ const GRACE_MS = 3000;
 const LIMIT_MS = 30 * 60_000;
 
 // Observe native QR UI only. Do not replace QR functions or read QR scripts.
-// `doc` is the page to watch; `active` tells of a run started without a click on the page (the QR space).
-export function installQrSource(getContext, { doc = globalThis.document, active = () => false } = {}) {
+// `doc` is the page to watch; `active` tells of a run started without a click on the page (the QR space), `holding`
+// that the chat may be read again meanwhile without ending the run; `renew` takes what is there then as not its output.
+export function installQrSource(getContext, { doc = globalThis.document, active = () => false, holding = () => false } = {}) {
     const document = doc, Element = doc.defaultView?.Element ?? globalThis.Element;
     let run = null;
     let observer = null;
@@ -82,6 +83,7 @@ export function installQrSource(getContext, { doc = globalThis.document, active 
     }, true);
     const ctx = getContext();
     const tagMessage = index => {
+        if (holding()) return;
         if (!valid()) { stop(); return; }
         const message = getContext().chat[Number(index)];
         if (!message || run.existing.has(message)) return;
@@ -93,9 +95,10 @@ export function installQrSource(getContext, { doc = globalThis.document, active 
         // Native message saving persists this field with the message.
     };
     for (const event of ['MESSAGE_RECEIVED','MESSAGE_SENT','CHARACTER_MESSAGE_RENDERED','USER_MESSAGE_RENDERED']) if (ctx.eventTypes[event]) ctx.eventSource.on(ctx.eventTypes[event], tagMessage);
-    if (ctx.eventTypes.CHAT_CHANGED) ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, stop);
+    if (ctx.eventTypes.CHAT_CHANGED) ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, () => { if (!holding()) stop(); });
     // A person pressing Stop ends the run; a stop inside a still-running script (or by another extension) does not.
     if (ctx.eventTypes.GENERATION_STOPPED) ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED, () => { if (!scriptActive()) stop(); });
     if (ctx.eventTypes.GENERATION_ENDED) ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED, settle);
-    return { start, end: settle };
+    const renew = () => { if (run) run.existing = new WeakSet(getContext().chat.filter(x=>x && typeof x==='object')); };
+    return { start, end: settle, renew };
 }

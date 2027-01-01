@@ -2204,7 +2204,7 @@ function showMore(rows, near) {
 }
 const SAME = '본 채팅과 같게';
 function spaceRows(bot, persona) {
-    const off = Boolean(space?.fitting || space?.running || space?.waiting), pick = choiceOf(bot), out = [];
+    const off = Boolean(space?.fitting || space?.working), pick = choiceOf(bot), out = [];
     const again = () => { const now = space?.showing(bot) ? space.persona() : null; return near => showMore(spaceRows(bot, now), near); };
     if (persona) out.push({ image: personaImage(persona.avatar), name: '페르소나', value: persona.name, off, run: near => showPersona(persona, near, () => again()(near)) });
     if (profiles().length && !extensionOff('connection-manager')) out.push({ icon: 'plug', name: '연결 프로필', off, value: profileOf(pick.profile)?.name ?? SAME,
@@ -2261,7 +2261,7 @@ async function promptParts({ name, saved }) {
 function promptButton() {
     const bot = shownBot(), picked = choiceOf(bot).preset, own = Boolean(picked || Object.keys(togglesOf(bot)).length), node = button('', () => showPrompt(node), 'cd-note-button cd-prompt-button');
     node.append(space?.fitting ? el('span', 'cd-spinner') : icon('sliders')); node.title = picked ? `프롬프트: ${picked}` : '프롬프트'; node.setAttribute('aria-label', node.title);
-    node.classList.toggle('cd-on', own); node.disabled = isLocked() || Boolean(space?.fitting || space?.running || space?.waiting);
+    node.classList.toggle('cd-on', own); node.disabled = isLocked() || Boolean(space?.fitting || space?.working);
     return node;
 }
 // The parts of the prompt, each with a switch of its own for this chat's QR.
@@ -2315,10 +2315,10 @@ function showPersona(persona, near, back) {
         }, 'cd-profile'), names = el('span', 'cd-brand-text'), image = personaImage(avatar), under = now && PERSONA_FROM[persona.how] || (tied(avatar) ? PERSONA_FROM.bot : title);
         image.loading = 'lazy'; names.append(el('span', '', name)); if (under) names.append(el('span', 'cd-subtitle', under));
         node.append(image, names); if (now) node.append(icon('check'));
-        node.setAttribute('aria-pressed', String(now)); node.disabled = !now && Boolean(space?.running || space?.waiting); return node;
+        node.setAttribute('aria-pressed', String(now)); node.disabled = !now && Boolean(space?.working); return node;
     };
     const auto = button('자동으로 고르기', () => { closeSheet(); choosePart(bot, { persona: '' }); space?.pickPersona().catch(error => { console.error('[Sideleaf]', error); note(error.message, true); }); }, 'cd-profile');
-    auto.prepend(icon('refresh')); auto.disabled = Boolean(space?.running || space?.waiting);
+    auto.prepend(icon('refresh')); auto.disabled = Boolean(space?.working);
     const fill = () => {
         const query = input.value.trim().toLocaleLowerCase(), found = all.filter(one => `${one.name} ${one.title}`.toLocaleLowerCase().includes(query));
         list.replaceChildren(...!query && choiceOf(bot).persona ? [auto] : [], ...found.length ? found.map(row) : [el('p', 'cd-hint cd-sheet-empty', '찾는 페르소나가 없습니다.')]);
@@ -2451,7 +2451,7 @@ function quickDock(bot, groups) {
         node.addEventListener('contextmenu', event => { event.preventDefault(); hold(); });
         return node;
     };
-    const lock = () => { const off = isLocked() || Boolean(space?.running || space?.waiting); for (const node of line.querySelectorAll('.cd-quick-button')) node.disabled = off; };
+    const lock = () => { const off = isLocked() || Boolean(space?.working); for (const node of line.querySelectorAll('.cd-quick-button')) node.disabled = off; };
     const fill = () => {
         const query = (quickFind ?? '').trim().toLocaleLowerCase(), sets = groups.filter(group => group.set);
         const found = query ? sets.flatMap(group => group.list).filter(({ qr }) => `${qr.label} ${qr.title ?? ''}`.toLocaleLowerCase().includes(query)) : groups.find(group => group.key === quickSet)?.list ?? [];
@@ -2479,18 +2479,18 @@ function quickDock(bot, groups) {
     }
     // What is running, and the notes, float above the line's right and left ends.
     dock.sync = () => {
-        const working = space?.running || space?.waiting, was = lift.querySelector('.cd-working');
-        if (working !== (was?.label ?? '') || Boolean(space?.running) !== Boolean(was?.running)) {
+        const working = space?.working ?? null, was = lift.querySelector('.cd-working');
+        if (working !== (was?.label ?? '') || Boolean(space?.stoppable) !== Boolean(was?.running)) {
             was?.remove();
             if (working) {
-                const now = el('div', 'cd-working'); now.label = working; now.running = Boolean(space.running);
-                now.append(el('span', 'cd-spinner'), el('span', 'cd-space-name', working)); if (space.running) now.append(iconButton('stop', '멈추기', () => space.stop()));
+                const now = el('div', 'cd-working'); now.label = working; now.running = space.stoppable;
+                now.append(el('span', 'cd-spinner'), el('span', 'cd-space-name', working)); if (space.stoppable) now.append(iconButton('stop', '멈추기', () => space.stop()));
                 lift.prepend(now);
             }
         }
         lock();
         lift.querySelector('.cd-prompt-button')?.replaceWith(promptButton()); lift.querySelector('.cd-read-button')?.replaceWith(readButton());
-        const empty = bar.querySelector('.cd-empty-space'), at = shownBot(); if (empty) empty.hidden = !(at && space?.showing(at) && !space.running && !space.waiting && space.count());
+        const empty = bar.querySelector('.cd-empty-space'), at = shownBot(); if (empty) empty.hidden = !(at && space?.showing(at) && !space.working && space.count());
     };
     // Once in the page: back to where the lines were.
     dock.settle = () => { const { key, line: x, tabs: y } = quickAt, tabs = bar.querySelector('.cd-chips'); if (tabs) tabs.scrollLeft = y; if (key === quickSet && quickFind === null) line.scrollLeft = x; dock.unfold(); };

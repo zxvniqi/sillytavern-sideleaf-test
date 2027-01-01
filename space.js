@@ -28,6 +28,10 @@ const SHARED_STORAGE = key => key.startsWith('gemini_cost_');
 const LOOKS = ['bubblechat', 'documentstyle', 'no-blur', 'noShadows', 'reduced-motion', 'big-avatars', 'square-avatars', 'rounded-avatars',
     'no-timer', 'no-timestamps', 'no-modelIcons', 'no-tokenCount', 'no-mesIDDisplay', 'expandMessageActions'];
 
+// Quick replies that begin by asking the person something. That needs nothing of the chat, so the question shows
+// at once, and what the answer is used for waits until the chat is ready.
+export const ASKS = /^(?:[\s|]|\/#[^|]*\||\/parser-flag\b[^|]*\||\/echo\b[^|{}]*\||\/\/[^|\n]*\n)*\/(?:input|prompt|buttons|popup)\b/;
+const ASKING = ['input', 'buttons', 'popup'];
 // Values that go with the window or with the bot in it: the frame has its own.
 const OWN = /^--(?:doc-height|eb-auto-)/;
 
@@ -70,7 +74,7 @@ export class QrSpace {
         // asking: a popup is open in the frame.
         this.asking = false;
         this.host = null; this.frame = null; this.target = null; this.state = 'off'; this.error = '';
-        this.running = null; this.waiting = null; this.tap = { from: 0, until: 0 }; this.reads = 0;
+        this.running = null; this.waiting = null; this.writing = null; this.preparing = false; this.tap = { from: 0, until: 0 }; this.reads = 0;
         this.old = new WeakSet(); this.tail = Promise.resolve(); this.opening = null;
         this.results = new Map(); this.synced = {}; this.settled = false; this.epoch = 0; this.absent = '';
         this.up = false; this.heard = null; this.emitted = null; this.release = null; this.files = null; this.texts = new Map();
@@ -300,7 +304,7 @@ export class QrSpace {
             watches: path => path === '/api/chats/get' || path === '/api/characters/get',
             served: (path, init, text) => this.served(W, path, init, text),
             // A run, what follows it at once (an automatic translation), or a tap in the frame (translate, swipe).
-            allowed: () => Boolean(this.running) || Date.now() < this.tap.until,
+            allowed: () => Boolean(this.running) && !this.preparing || Date.now() < this.tap.until,
             // A tap that sends several requests in turn (a long translation) keeps its leave while they follow each other.
             spent: () => { if (!this.running && Date.now() < this.tap.from + 300_000) this.tap.until = Math.max(this.tap.until, Date.now() + 6_000); },
             // An answer that streams for longer than the leave lasts: what follows it still belongs to the tap.
@@ -728,6 +732,21 @@ export class QrSpace {
     }
 
     // ---- Running ----
+    // What goes on, by name: a quick reply, or an answer asked for by a swipe or a button in the frame.
+    get working() { return this.running || this.waiting || this.writing; }
+    get stoppable() { return Boolean(this.running || this.writing); }
+    // The chat as it is now, with what was picked for it in place.
+    async prepare() {
+        await this.inside(this.settling); await this.refresh(); await this.inside(this.settling);
+        const worn = await this.inside(this.wear());
+        if (await this.inside(this.adapt()) || worn) await this.inside(this.settling = this.settle());
+    }
+    // The commands that ask something give their answer only once `ready` has come true. Returns what undoes it.
+    hold(ready) {
+        const all = this.inner.SlashCommandParser?.commands ?? {}, held = ASKING.map(name => all[name]).filter(Boolean).map(command => [command, command.callback]);
+        for (const [command, own] of held) command.callback = async function (...given) { const answer = await own.apply(this, given); await ready; return answer; };
+        return () => { for (const [command, own] of held) command.callback = own; };
+    }
     async run(target, quick, once = false) {
         if (this.running || this.waiting) return;
         this.waiting = quick.label; this.changed();
@@ -738,19 +757,27 @@ export class QrSpace {
                 await this.idle();
                 if (!this.showing(target)) throw new Error('채팅이 바뀌었습니다. 다시 눌러주세요.');
                 if (!this.there()) await this.show(target).catch(error => { if (this.state !== 'error') this.fail(error); throw error; });
-                await this.inside(this.settling); await this.refresh(); await this.inside(this.settling);
-                const worn = await this.inside(this.wear());
-                if (await this.inside(this.adapt()) || worn) await this.inside(this.settling = this.settle());
-                const absent = this.follow(quick.set.constructor.list ?? [quick.set]);
-                const set = this.qr.QuickReplySet.list.find(entry => entry.name === quick.set.name);
-                const mine = set?.qrList.find(entry => entry.id === quick.qr.id) ?? set?.qrList.find(entry => entry.label === quick.qr.label);
+                const find = () => {
+                    const absent = this.follow(quick.set.constructor.list ?? [quick.set]), set = this.qr.QuickReplySet.list.find(entry => entry.name === quick.set.name);
+                    return { absent, mine: set?.qrList.find(entry => entry.id === quick.qr.id) ?? set?.qrList.find(entry => entry.label === quick.qr.label) };
+                };
+                const asks = ASKS.test(quick.qr.message ?? '');
+                if (asks) for (const from = Date.now(); !this.up && Date.now() - from < SETTLE_LIMIT;) await this.inside(wait(50));
+                let found = asks && this.up ? find() : null, ready = null, undo = null;
+                if (!found?.mine || found.absent && found.absent !== this.absent) { found = null; await this.prepare(); found = find(); }
+                else {
+                    this.preparing = true;
+                    ready = this.prepare().then(() => { this.source.renew(); this.addNotes(); }).finally(() => { this.preparing = false; });
+                    ready.catch(() => {}); undo = this.hold(ready);
+                }
+                const { absent, mine } = found;
                 // Made after the frame opened: a new frame has it. Once per change, in case it does not.
                 const more = absent && absent !== this.absent; this.absent = absent;
                 if (!mine || more && !once) { missing = true; this.drop(); this.set('off'); return; }
                 this.running = quick.label; this.waiting = null; this.tapped(); this.source.start(quick.label); this.addNotes(); this.changed();
-                try { await this.inside(mine.execute()); await this.idle(); }
+                try { await this.inside(mine.execute()); await ready; await this.idle(); }
                 // What follows at once, such as an automatic translation, still belongs to the run.
-                finally { this.running = null; this.leave(6_000); if (this.alive) this.source.end(); if (this.alive) { this.collect(); this.mark(); } this.changed(); }
+                finally { undo?.(); this.running = null; this.leave(6_000); if (this.alive) this.source.end(); if (this.alive) { this.collect(); this.mark(); } this.changed(); }
             });
         } finally { this.waiting = null; this.changed(); }
         if (!missing) return;
@@ -815,16 +842,26 @@ export class QrSpace {
         for (let quiet = 0; quiet < 4;) { quiet = busy() ? 0 : quiet + 1; await wait(100); }
     }
     stop() {
-        if (!this.alive || !this.running) return;
-        this.commands.stopScriptExecution?.();
+        if (!this.alive || !this.stoppable) return;
+        if (this.running) this.commands.stopScriptExecution?.();
         this.inner.stopGeneration?.();
+    }
+
+    // An answer being written without a quick reply, until nothing is being written any more.
+    async wrote(type) {
+        if (this.running || this.writing || Date.now() >= this.tap.until) return;
+        const epoch = this.epoch, from = Date.now();
+        this.writing = type === 'swipe' ? '스와이프' : '답변'; this.changed();
+        // The first moments go by before SillyTavern calls itself busy.
+        for (let quiet = 0; this.epoch === epoch && (quiet < 3 || Date.now() - from < 1_000);) { await wait(100); quiet = this.epoch === epoch && (this.core.is_send_press || this.core.isGenerating?.()) ? 0 : quiet + 1; }
+        if (this.epoch === epoch) { this.writing = null; this.changed(); }
     }
 
     // ---- What the frame shows ----
     dress() {
         const W = this.window, D = W.document;
         D.body.classList.add('sideleaf-space'); this.pad(); this.models();
-        this.source = installQrSource(() => this.inner, { doc: D, active: () => Boolean(this.running) });
+        this.source = installQrSource(() => this.inner, { doc: D, active: () => Boolean(this.running), holding: () => this.preparing });
         const observer = new W.MutationObserver(() => this.mark());
         observer.observe(D.getElementById('chat'), { childList: true });
         // A popup needs the place of what floats over the frame.
@@ -857,7 +894,7 @@ export class QrSpace {
         const { eventSource, eventTypes } = this.inner, later = () => { queued = false; this.collect(); this.mark(); this.changed(); };
         // Also for a swipe, or whatever else in the frame asks the AI for an answer.
         let asks = false;
-        eventSource.on(eventTypes.GENERATION_STARTED, async (type, how, dry) => { this.addNotes(); if (dry) return; asks = type === 'quiet' || Boolean(how?.quiet_prompt); await this.addKept(type, asks); });
+        eventSource.on(eventTypes.GENERATION_STARTED, async (type, how, dry) => { this.addNotes(); if (dry) return; this.wrote(type); asks = type === 'quiet' || Boolean(how?.quiet_prompt); await this.addKept(type, asks); });
         // What is sent joins the chat only after the start was told.
         eventSource.on(eventTypes.MESSAGE_SENT, () => this.addKept('', asks));
         for (const name of ['CHAT_COMPLETION_SETTINGS_READY', 'TEXT_COMPLETION_SETTINGS_READY']) if (eventTypes[name]) eventSource.on(eventTypes[name], data => this.sign(data));
@@ -935,7 +972,7 @@ export class QrSpace {
         this.epoch++;
         this.cut?.(new Error('QR 공간이 닫혔습니다.')); this.cut = null;
         const frame = this.frame; this.frame = null; this.state = 'off';
-        this.running = null; this.place = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
+        this.running = null; this.writing = null; this.preparing = false; this.place = null; this.reads = 0; this.reloading = false; this.settled = false; this.target = null; this.old = new WeakSet(); this.given = null;
         this.release?.(); this.release = null;
         this.up = false; this.heard = null; this.emitted = null; this.regex = null; this.applied = ''; this.keys = {}; this.fitting = false; this.asking = false;
         for (const url of this.texts.values()) URL.revokeObjectURL(url);
