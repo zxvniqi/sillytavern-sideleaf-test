@@ -5,7 +5,7 @@ import { readableText, fullDetailsText } from './reading-text.js';
 import { ArchiveFiles, portableChat } from './archive-files.js';
 import { KeptResults } from './kept.js';
 import { QrSpace, targetKey } from './space.js';
-import { NOTE_PLACES, keptPrompt, chatText, chatTime, noteName, notePrompts, notesFor, parseNotes } from './notes.js';
+import { NOTE_PLACES, chatText, chatTime, keptPrompt, noteName, notePrompts, notesFor, parseNotes } from './notes.js';
 
 const context = () => SillyTavern.getContext();
 // Older SillyTavern builds may not export isGenerating; a failed static import would stop the whole
@@ -2120,9 +2120,9 @@ let keptArchive = { file: null, items: [] };
 async function keptQr(bot) {
     const starred = kept?.avatar === bot.avatar && kept.status === 'ready' ? kept.items : await keptResults.load(bot.avatar);
     const metadata = openElsewhere(bot, bot.chat) ? context().chatMetadata : space?.showing(bot) ? space.inner.chatMetadata : null, pointer = metadata?.[KEY];
-    if (pointer?.version !== 2) keptArchive = { file: null, items: readDrawer(metadata).items };
-    else if (keptArchive.file !== pointer.file) keptArchive = { file: pointer.file, items: (await keptFiles.load(metadata)).items };
-    const items = [...starred.filter(item => item.chat === bot.chat), ...keptArchive.items.filter(item => item.message.extra?.sideleafSource)];
+    let archived = pointer?.version === 2 && keptArchive.file === pointer.file ? keptArchive.items : null;
+    if (!archived) { archived = (await keptFiles.load(metadata)).items; keptArchive = { file: pointer?.file ?? null, items: archived }; }
+    const items = [...starred.filter(item => item.chat === bot.chat), ...archived.filter(item => item.message.extra?.sideleafSource)];
     return items.sort((a, b) => a.archivedAt - b.archivedAt || (a.originalIndex ?? 0) - (b.originalIndex ?? 0));
 }
 const readsKept = (reads, item) => reads === ALL_KEPT || Array.isArray(reads) && reads.includes(item.id);
@@ -2158,6 +2158,8 @@ async function listKept(near) {
         row.setAttribute('role', 'switch'); row.append(names, el('span', 'cd-switch'));
         row.paint = () => row.setAttribute('aria-checked', String(on())); row.paint(); rows.push(row); return row;
     };
+    // Those picked are no longer kept: nothing is read, so the button must not say so.
+    if (Array.isArray(choiceOf(bot).reads) && !items.some(item => readsKept(choiceOf(bot).reads, item))) change('');
     const reads = () => choiceOf(bot).reads, every = () => items.every(item => readsKept(reads(), item));
     if (items.length) box.append(line('모두', '', every, () => change(every() ? '' : ALL_KEPT)), ...[...items].reverse().map(item => {
         const text = preview({ mes: item.message.extra?.display_text || item.message.mes }, 60);
@@ -2387,7 +2389,7 @@ function renderSpace(ctx) {
     if (!ready) {
         const box = el('div', 'cd-loading');
         if (failed) box.append(el('p', '', mine.error), button('다시 열기', () => mine.open(bot), 'cd-primary'));
-        else box.append(el('span', 'cd-spinner'), el('p', '', mine.running ? `${mine.target?.name ?? ''} QR이 끝나면 엽니다` : 'QR 공간 여는 중'));
+        else box.append(el('span', 'cd-spinner'), el('p', '', mine.stoppable ? `${mine.target?.name ?? ''} QR이 끝나면 엽니다` : 'QR 공간 여는 중'));
         parts.push(box);
     }
     if (ready && arrived) { arrived = null; updateWandIcon(); }
